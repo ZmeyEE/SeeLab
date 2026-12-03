@@ -84,11 +84,11 @@ class PropertyPanel(QWidget):
             return
         title = QLabel(title_of(type(node)))
         title.setWordWrap(True)
-        title.setStyleSheet("font-size: 15px;")
+        title.setStyleSheet("font-size: 16px; font-weight: 600;")
         self._lay.addWidget(title)
         desc = QLabel(T(node.DESC) + (T("\n取樣：{0}", T(node.SAMPLE_HINT)) if node.SAMPLE else ""))
         desc.setWordWrap(True)
-        desc.setStyleSheet(f"color: {theme.MUTED}; font-weight: normal;")
+        desc.setStyleSheet(f"color: {theme.MUTED};")
         self._lay.addWidget(desc)
         off = QCheckBox(T("停用此節點（快捷鍵 B）"))
         off.setToolTip(T("略過這個節點，影像原樣傳給下游；用來比較有沒有這一步的差別"))

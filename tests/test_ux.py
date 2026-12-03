@@ -319,7 +319,7 @@ class ShortcutTest(UiBase):
         self.assertEqual(appdata.get("name_mode"), "en")
         top = self.win.toolbox.tree.topLevelItem(0).child(0).text(0)
         self.assertTrue(top.isascii(), top)
-        titles = [i.toPlainText() for i in self.cv._items["b"].childItems() if hasattr(i, "toPlainText")]
+        titles = [i.toolTip() or i.toPlainText() for i in self.cv._items["b"].childItems() if hasattr(i, "toPlainText")]      # a title that does not fit ends in "..." and keeps its full name as the tooltip
         self.assertIn("Blur / smoothing", titles)                          # The node titles on the canvas change too
         self.win.set_name_mode("zh")
         self.assertFalse(self.win.toolbox.tree.topLevelItem(0).child(0).text(0).isascii())
@@ -441,16 +441,16 @@ if __name__ == "__main__":
 class AutoLayoutTest(unittest.TestCase):
     def messy(self):
         g = Graph()
-        g.add_node("file", "src", {"path": ""}, (900, 500))
+        g.add_node("file", "src", {"path": ""}, (1900, 500))
         g.add_node("cvtcolor", "gray", pos=(10, 30))
-        g.add_node("blur", "blur", pos=(500, 700))
-        g.add_node("canny", "edge", pos=(20, 20))
-        g.add_node("threshold", "th", pos=(300, 10))
-        g.add_node("contours", "cnt", pos=(0, 0))
+        g.add_node("blur", "blur", pos=(900, 1100))
+        g.add_node("canny", "edge", pos=(40, 600))
+        g.add_node("threshold", "th", pos=(700, 10))
+        g.add_node("contours", "cnt", pos=(1400, 1500))
         g.connect("src", "gray"); g.connect("gray", "blur"); g.connect("blur", "edge")
         g.connect("gray", "th"); g.connect("th", "cnt"); g.connect("src", "cnt", 1)
-        g.add_node("invert", "lonely1", pos=(5, 5))                       # Two independent nodes
-        g.add_node("invert", "lonely2", pos=(7, 900))
+        g.add_node("invert", "lonely1", pos=(300, 1500))                  # Two independent nodes
+        g.add_node("invert", "lonely2", pos=(7, 2000))
         return g
 
     def test_layers_flow_left_to_right_and_no_overlap(self):
@@ -506,7 +506,7 @@ class AutoLayoutTest(unittest.TestCase):
         n = w.canvas.auto_arrange()
         self.assertGreater(n, 0)
         w.undo()                                                                # Arranging can be undone
-        self.assertEqual(tuple(w.graph.nodes["src"].pos), (900.0, 500.0))
+        self.assertEqual(tuple(w.graph.nodes["src"].pos), (1900.0, 500.0))
         w.redo()
-        self.assertNotEqual(tuple(w.graph.nodes["src"].pos), (900.0, 500.0))
+        self.assertNotEqual(tuple(w.graph.nodes["src"].pos), (1900.0, 500.0))
         w.close()

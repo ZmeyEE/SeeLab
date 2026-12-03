@@ -29,7 +29,7 @@ import os
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPointF, Qt, QTimer
+from PyQt6.QtCore import QPointF, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence
 from PyQt6.QtWidgets import (QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
                              QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
@@ -40,6 +40,7 @@ from ..core.report import write_report
 from ..core import i18n
 from ..core.i18n import T
 from ..core.graph import Graph
+from ..core import layout as layout_mod
 from ..core import node as node_mod
 from ..core.catalog import missing_requirements
 from ..core.nodes.source import IMAGE_EXTS
@@ -47,7 +48,7 @@ from ..core.templates import TEMPLATES, take_missing
 from ..plugins import catalog as plugin_catalog
 from ..plugins import modules
 from ..runtime.runner import GraphRunner, RunResult
-from . import theme
+from . import icons, theme
 from .canvas import GraphCanvas
 from .history import History
 from .plugin_center import PluginCenter
@@ -132,6 +133,8 @@ def _boxed(title, widget, scroll=False):
     if scroll:
         sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(widget)
         sa.setFrameShape(QScrollArea.Shape.NoFrame)
+        sa.viewport().setAutoFillBackground(False)     # let the card's color show through instead of the window color
+        widget.setAutoFillBackground(False)
         sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # Wrap long labels instead of showing a horizontal scroll bar
         widget = sa
     lay.addWidget(widget)
@@ -145,6 +148,12 @@ class MainWindow(QMainWindow):
         avail = scr.availableGeometry() if scr is not None else None
         # 1440x900 would run off a 1366x768 laptop screen; leave room for the title bar and taskbar
         self.resize(min(1440, avail.width() - 20) if avail else 1440, min(900, avail.height() - 40) if avail else 900)
+        self.setWindowIcon(icons.app_icon())
+        if layout_mod.overlaps(graph):                # the flow was laid out for narrower nodes (see _swap_graph)
+            layout_mod.apply_layout(graph)
+        hints = QGuiApplication.styleHints()
+        if hints is not None and hasattr(hints, "colorSchemeChanged"):
+            hints.colorSchemeChanged.connect(self._on_scheme_changed)
         self.graph = graph
         self.path: str | None = None
         self.selected = None                  # The currently selected Node
@@ -162,14 +171,14 @@ class MainWindow(QMainWindow):
         self.runner.finished.connect(self._on_runner_finished)
 
         # ----- Toolbar -----
-        self.btn_run = QPushButton(T("▶ 執行（F5）"))
+        self.btn_run = QPushButton(T("執行（F5）"))
         self.btn_run.setObjectName("primary")
         self.btn_run.setToolTip(T("連續執行流程（F5）"))
         self.btn_step = QPushButton(T("單步（F10）"))
         self.btn_step.setToolTip(T("只跑一張影格（F10）"))
-        self.btn_stop = QPushButton(T("■ 停止（Shift+F5）"))
+        self.btn_stop = QPushButton(T("停止（Shift+F5）"))
         self.btn_stop.setToolTip(T("停止執行並關閉相機（Shift+F5）"))
-        self.btn_freeze = QPushButton(T("❄ 凍結畫面"))
+        self.btn_freeze = QPushButton(T("凍結畫面"))
         self.btn_freeze.setCheckable(True)
         self.btn_freeze.setToolTip(T("來源不再讀新畫面，沿用上一張，方便在同一張圖上調參；解除後才能換來源檔案"))
         self.btn_freeze.toggled.connect(self._on_freeze_toggled)
@@ -183,6 +192,13 @@ class MainWindow(QMainWindow):
         self.btn_step.clicked.connect(self.step)
         self.btn_stop.clicked.connect(self.stop)
         self.btn_sample.toggled.connect(self._on_sample_toggled)
+        for b, name in ((self.btn_run, "play"), (self.btn_step, "step"), (self.btn_stop, "stop"), (self.btn_freeze, "freeze"),
+                        (self.btn_arrange, "arrange"), (self.btn_sample, "sample")):
+            primary = b is self.btn_run
+            isz = theme.px(20)
+            b.setIcon(icons.icon(name, theme.ON_ACCENT if primary else theme.TEXT, theme.MUTED, isz))
+            b.setIconSize(QSize(isz, isz))
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
         self.spin_fps = QSpinBox()
         self.spin_fps.setRange(0, 240)
         self.spin_fps.setValue(self.runner.target_fps)
@@ -191,9 +207,14 @@ class MainWindow(QMainWindow):
         self.spin_fps.setToolTip(T("連續執行的速度上限。影片每張影格讀一幀，所以這也是影片的播放速度；0＝不限"))
         self.spin_fps.valueChanged.connect(lambda v: setattr(self.runner, "target_fps", v))
         bar = QHBoxLayout()
+        bar.setSpacing(8)
+        bar.setContentsMargins(6, 8, 6, 4)
         for b in (self.btn_run, self.btn_step, self.btn_stop, self.btn_freeze, self.btn_arrange, self.btn_sample):
             bar.addWidget(b)
-        bar.addWidget(QLabel(T("速度上限：")))
+        lbl_fps = QLabel(T("速度上限："))
+        lbl_fps.setStyleSheet(f"color: {theme.MUTED};")
+        bar.addSpacing(8)
+        bar.addWidget(lbl_fps)
         bar.addWidget(self.spin_fps)
         bar.addStretch()
 
@@ -233,9 +254,9 @@ class MainWindow(QMainWindow):
         center = QSplitter(Qt.Orientation.Vertical)
         center.addWidget(_boxed(T("即時預覽（滾輪縮放、拖曳平移、雙擊還原）"), preview_box))
         center.addWidget(_boxed(T("流程（Delete 刪除，Ctrl+D 複製，Ctrl+滾輪縮放，F 全部可見）"), self.canvas))
-        center.setSizes([560, 340])
-        center.setStretchFactor(0, 3)
-        center.setStretchFactor(1, 2)
+        center.setSizes([470, 430])                    # the canvas needs room too: bigger text makes its nodes bigger
+        center.setStretchFactor(0, 1)
+        center.setStretchFactor(1, 1)
         self.splitter = QSplitter(Qt.Orientation.Horizontal)
         self.splitter.addWidget(_boxed(T("模塊庫（搜尋、按兩下新增）"), self.toolbox))
         self.splitter.addWidget(center)
@@ -270,9 +291,7 @@ class MainWindow(QMainWindow):
 
         # ----- Status bar -----
         self.lbl_hover = QLabel("")
-        self.lbl_hover.setStyleSheet("font-weight: normal;")
         self.lbl_run = QLabel("")
-        self.lbl_run.setStyleSheet("font-weight: normal;")
         self.lbl_err = QLabel("")
         self.lbl_err.setStyleSheet(f"color: {theme.ERROR};")
         self.statusBar().addWidget(self.lbl_hover, 1)
@@ -347,7 +366,7 @@ class MainWindow(QMainWindow):
         act(m, T("下一張圖片（資料夾來源）"), lambda: self.browse_folder(1), "]")
 
         m = mb.addMenu(T("檢視"))
-        act(m, T("流程縮放到全部可見"), self.canvas.fit_all, "Ctrl+0")
+        act(m, T("流程縮放到全部可見"), self.canvas.fit_all_strict, "Ctrl+0")
         act(m, T("預覽還原填滿視窗"), self.preview.reset_view)
         m.addSeparator()
         self.lang_actions = {}
@@ -359,6 +378,24 @@ class MainWindow(QMainWindow):
             a.triggered.connect(lambda _c=False, c=code: self.switch_language(c))
             lm.addAction(a)
             self.lang_actions[code] = a
+        self.theme_actions = {}
+        tm = m.addMenu(T("主題"))
+        for mode, label in (("system", T("跟隨系統")), ("light", T("淺色")), ("dark", T("深色"))):
+            a = QAction(label, self)
+            a.setCheckable(True)
+            a.setChecked(self._theme_mode() == mode)
+            a.triggered.connect(lambda _c=False, md=mode: self.switch_theme(md))
+            tm.addAction(a)
+            self.theme_actions[mode] = a
+        self.size_actions = {}
+        zm = m.addMenu(T("字體大小"))
+        for key, label in (("small", T("小")), ("normal", T("標準")), ("large", T("大")), ("xlarge", T("特大"))):
+            a = QAction(label, self)
+            a.setCheckable(True)
+            a.setChecked(theme.size_name() == key)
+            a.triggered.connect(lambda _c=False, k=key: self.switch_size(k))
+            zm.addAction(a)
+            self.size_actions[key] = a
         self.name_actions = {}
         sub = m.addMenu(T("節點名稱顯示"))
         for mode, label in (("zh", T("中文")), ("en", "English"), ("both", T("中英對照"))):
@@ -635,20 +672,48 @@ class MainWindow(QMainWindow):
         if sel in self.graph.nodes:
             self.canvas.select_node(sel)
 
+    @staticmethod
+    def _theme_mode() -> str:
+        m = appdata.get("theme")
+        return m if m in ("system", "light", "dark") else "system"
+
+    def switch_theme(self, mode: str):
+        """Light, dark, or follow Windows. The window is rebuilt (like a language switch) because some widgets copy colors when they are created."""
+        if mode == self._theme_mode() and theme.name() == theme.resolve(mode):
+            return
+        appdata.set("theme", mode)
+        from PyQt6.QtWidgets import QApplication
+        theme.apply(QApplication.instance(), mode)
+        self._rebuild_window()
+
+    def switch_size(self, size: str):
+        """Text size (small / normal / large / extra large). Everything that has a size follows it: menus, buttons, tables, node labels and node boxes."""
+        if size == theme.size_name() or size not in theme.SIZES:
+            return
+        appdata.set("ui_size", size)
+        from PyQt6.QtWidgets import QApplication
+        theme.apply(QApplication.instance(), self._theme_mode(), size)
+        self._rebuild_window()
+
+    def _on_scheme_changed(self, *_):
+        """Windows switched between light and dark while the program runs: follow it, unless the user picked a fixed theme."""
+        if self._theme_mode() == "system" and theme.resolve("system") != theme.name():
+            self.switch_theme("system")
+
     def _add_language_switch(self):
         """Two always-visible buttons "中文 | English" at the top-right corner of the tab bar (shown on every tab).
         The label of each button is written in its own language so it is readable whichever language is active."""
         box = QWidget()
         lay = QHBoxLayout(box)
-        lay.setContentsMargins(0, 2, 8, 2)
-        lay.setSpacing(4)
+        lay.setContentsMargins(0, 4, 10, 4)
+        lay.setSpacing(6)
         self.lang_buttons = {}
         for code, label in LANG_NAMES.items():
             b = QPushButton(label)
             b.setCheckable(True)
             b.setChecked(i18n.get_lang() == code)
-            b.setStyleSheet(f"QPushButton {{ background: {theme.WHITE}; border: 1px solid {theme.CYAN}; border-radius: 9px; padding: 1px 14px; font-size: 12px; font-weight: bold; }}"
-                            f"QPushButton:hover {{ background: {theme.MINT}; }} QPushButton:checked {{ background: {theme.CYAN}; }}")
+            b.setObjectName("lang")
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip("Language")
             b.clicked.connect(lambda _c=False, c=code: self.switch_language(c) if c != i18n.get_lang() else None)
             lay.addWidget(b)
@@ -1051,6 +1116,8 @@ class MainWindow(QMainWindow):
         """Replace the current flow (the file name, undo stack and unsaved baseline are left alone)."""
         self.stop()
         self.runner.wait()
+        if layout_mod.overlaps(g):                    # saved with narrower nodes: arrange once so nothing hides behind something else
+            layout_mod.apply_layout(g)
         self.graph, self.last, self.selected = g, None, None
         self.btn_freeze.setChecked(False)
         self.trend.clear()

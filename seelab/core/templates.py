@@ -19,7 +19,7 @@ from .paths import MODEL_DIR
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SAMPLES = os.path.normpath(os.path.join(_HERE, "..", "..", "samples"))
-_X = 250        # Horizontal spacing between nodes (node width is 210)
+_X = 310        # Horizontal spacing between nodes (node width is 250 at the default text size, plus a gap for the edges)
 
 
 missing_assets: list[str] = []      # Asset file names that could not be found during this load; the UI clears the list after reading it and tells the user
@@ -69,10 +69,10 @@ def edges() -> Graph:
 def color_cups() -> Graph:
     g = Graph()
     g.add_node("file", "src", {"path": _sample("cups.png")}, (20, 80))
-    g.add_node("blur", "blur", {}, (260, 20))
-    g.add_node("hsv", "hsv", {"h": [170, 10], "s": [120, 255], "v": [60, 255]}, (500, 20))
-    g.add_node("morph", "morph", {}, (740, 20))
-    g.add_node("contours", "cnt", {"min_area": 1500}, (980, 80))
+    g.add_node("blur", "blur", {}, (20 + _X, 20))
+    g.add_node("hsv", "hsv", {"h": [170, 10], "s": [120, 255], "v": [60, 255]}, (20 + _X * 2, 20))
+    g.add_node("morph", "morph", {}, (20 + _X * 3, 20))
+    g.add_node("contours", "cnt", {"min_area": 1500}, (20 + _X * 4, 80))
     for a, b in (("src", "blur"), ("blur", "hsv"), ("hsv", "morph")):
         g.connect(a, b)
     g.connect("morph", "cnt", 0)
@@ -96,7 +96,7 @@ def color_spaces() -> Graph:
         ("dist", "colordist", {"hex": "#D21413", "tol": 4.5}),
     )
     for i, (nid, t, p) in enumerate(filters):
-        g.add_node(t, nid, p, (20 + _X + 240 * (i % 4), 20 + 130 * (i // 4)))
+        g.add_node(t, nid, p, (20 + _X + _X * (i % 4), 20 + 140 * (i // 4)))
         g.connect("src", nid)
     return g
 

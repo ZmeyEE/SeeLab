@@ -85,9 +85,9 @@ class PreviewView(QWidget):
     # ---------- Drawing ----------
     def paintEvent(self, _):
         p = QPainter(self)
-        p.fillRect(self.rect(), QColor("#1E1E1E"))
+        p.fillRect(self.rect(), QColor(theme.PREVIEW))
         if self._qimg is None:
-            p.setPen(QColor("#FFFFFF"))
+            p.setPen(QColor("#E3E7EC"))
             p.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, self.caption)
             return
         tf = self._compute_target(self._zoom, self._pan)
@@ -95,14 +95,15 @@ class PreviewView(QWidget):
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, self._zoom <= 2.0)   # No smoothing at high zoom, so single pixels are visible
         p.drawImage(tf, self._qimg)
         if self.caption:                                  # Dark strip behind the text: text written directly on a white image is hard to read
-            bar = QRect(0, self.height() - 22, self.width(), 22)
+            bh = self.fontMetrics().height() + 10
+            bar = QRect(0, self.height() - bh, self.width(), bh)
             p.fillRect(bar, QColor(0, 0, 0, 160))
-            p.setPen(QColor("#FFFFFF"))
+            p.setPen(QColor("#E3E7EC"))
             zoom_txt = T("　{0:.1f}x", self._zoom) if self._zoom != 1.0 else ""
             p.drawText(bar.adjusted(8, 0, -4, 0), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
                        self.caption + zoom_txt)
         if self._rb_start is not None and self._rb_end is not None:
-            p.setPen(QPen(QColor(theme.PINK), 2, Qt.PenStyle.DashLine))
+            p.setPen(QPen(QColor(theme.type_color("boxes")), 2, Qt.PenStyle.DashLine))
             p.drawRect(QRect(self._rb_start, self._rb_end).normalized())
 
     # ---------- Mouse ----------

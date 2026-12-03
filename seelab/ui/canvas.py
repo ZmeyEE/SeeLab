@@ -11,20 +11,27 @@ Whether a connection is legal is decided by Graph.connect (no cycles, not to its
 import json
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsScene,
                              QMenu, QGraphicsTextItem, QGraphicsView, QStyle)
 
+from ..core import layout
 from ..core.graph import Graph
 from ..core.node import NODE_TYPES, TYPE_LABEL, compatible, title_of
 from . import theme
 from ..core.i18n import T
 
-NODE_W, PORT_R, ROW_H, HEAD_H = 210, 7, 22, 30
+BASE_METRICS = (250, 8, 28, 38, 22)      # node width, port radius, row height, header height, footer height at the default text size (12 pt)
+NODE_W, PORT_R, ROW_H, HEAD_H, FOOT_H = BASE_METRICS
+
+
+def set_metrics(scale: float) -> None:
+    """Node size follows the text size, so labels always fit; the automatic layout is told the same numbers."""
+    global NODE_W, PORT_R, ROW_H, HEAD_H, FOOT_H
+    NODE_W, PORT_R, ROW_H, HEAD_H, FOOT_H = (round(v * scale) for v in BASE_METRICS)
+    layout.set_metrics(NODE_W, HEAD_H, ROW_H, FOOT_H, scale)
 MIME_NODE = "application/x-node-type"
 CLIP_MARK = "SEELAB-FRAGMENT:"           # Marker at the start of the clipboard text; on paste it tells whether the text is nodes we copied
-TYPE_COLOR = {"image": theme.CYAN, "boxes": "#F0A04B", "points": "#B07CD8", "contours": "#6CC070",
-              "lines": "#E58BB0", "value": "#9AA0A6", "any": "#555555"}
 
 
 def _bezier(p0: QPointF, p1: QPointF) -> QPainterPath:
@@ -61,8 +68,8 @@ class PortItem(QGraphicsEllipseItem):
         x = NODE_W if is_output else 0
         super().__init__(x - PORT_R, y - PORT_R, PORT_R * 2, PORT_R * 2, node_item)
         self.node_item, self.index, self.is_output, self.port_type = node_item, index, is_output, tp   # Cannot be called type: it would override QGraphicsItem.type()
-        self.setBrush(QBrush(QColor(theme.WHITE)))
-        self.setPen(QPen(QColor(TYPE_COLOR.get(tp, theme.CYAN)), 3))
+        self.setBrush(QBrush(QColor(theme.SURFACE)))
+        self.setPen(QPen(QColor(theme.type_color(tp)), 2.5))
         self.setToolTip(T("{0}（{1}）", T(name), T(TYPE_LABEL.get(tp, tp))))
         self.setZValue(2)
 
@@ -77,23 +84,38 @@ class NodeItem(QGraphicsPathItem):
         self.edges: list["EdgeItem"] = []
         self.has_error = False
         rows = max(len(node.INPUTS), len(node.OUTPUTS), 1)
-        self.height = HEAD_H + rows * ROW_H + 18
+        self.height = HEAD_H + rows * ROW_H + FOOT_H
         self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsMovable | QGraphicsItem.GraphicsItemFlag.ItemIsSelectable
                       | QGraphicsItem.GraphicsItemFlag.ItemSendsGeometryChanges)
         path = QPainterPath()
-        path.addRoundedRect(0, 0, NODE_W, self.height, 8, 8)
+        path.addRoundedRect(0, 0, NODE_W, self.height, 11, 11)
         self.setPath(path)
-        self.setBrush(QBrush(QColor(theme.CREAM)))
+        self.setBrush(QBrush(QColor(theme.NODE)))
         self._restyle()
+        head = QPainterPath()                                  # a tinted strip at the top (the color tells the category) with the node's rounded top corners
+        head.addRoundedRect(0, 0, NODE_W, HEAD_H + 4, 11, 11)
+        cut = QPainterPath()
+        cut.addRect(0, HEAD_H - 2, NODE_W, HEAD_H)
+        strip = QGraphicsPathItem(head.subtracted(cut), self)
+        tint = QColor(theme.category_tint(node.CATEGORY))
+        tint.setAlpha(80 if theme.name() == "light" else 70)
+        strip.setBrush(QBrush(tint))
+        strip.setPen(QPen(Qt.PenStyle.NoPen))
+        strip.setZValue(-0.5)
 
-        title = QGraphicsTextItem(title_of(type(node)), self)
+        full = title_of(type(node))
+        font = theme.qfont(0.96, bold=True)
+        shown = QFontMetrics(font).elidedText(full, Qt.TextElideMode.ElideRight, int(NODE_W - 22))      # a long name ends in "..." instead of running out of the node
+        title = QGraphicsTextItem(shown, self)
         title.setDefaultTextColor(QColor(theme.TEXT))
-        title.setFont(QFont("Microsoft JhengHei", 10, QFont.Weight.Bold))
-        title.setPos(8, 2)
+        title.setFont(font)
+        title.setPos(8, (HEAD_H - title.boundingRect().height()) / 2)
+        if shown != full:
+            title.setToolTip(full)
         self.ms_label = QGraphicsTextItem("", self)
         self.ms_label.setDefaultTextColor(QColor(theme.MUTED))
-        self.ms_label.setFont(QFont("Microsoft JhengHei", 8))
-        self.ms_label.setPos(8, self.height - 22)
+        self.ms_label.setFont(theme.qfont(0.78))
+        self.ms_label.setPos(8, self.height - self.ms_label.boundingRect().height() - 2)
 
         def y_of(i):
             return HEAD_H + ROW_H * i + ROW_H / 2
@@ -110,9 +132,9 @@ class NodeItem(QGraphicsPathItem):
     def _port_label(self, text: str, x: float, y: float, left: bool):
         t = QGraphicsTextItem(text, self)
         t.setDefaultTextColor(QColor(theme.MUTED))
-        t.setFont(QFont("Microsoft JhengHei", 8))
+        t.setFont(theme.qfont(0.83))
         w = t.boundingRect().width()
-        t.setPos(x if left else x - w, y - 11)
+        t.setPos(x if left else x - w, y - t.boundingRect().height() / 2)
 
     def paint(self, painter, option, widget=None):
         option.state &= ~QStyle.StateFlag.State_Selected   # The selection outline is already shown by the pink border from _restyle; do not stack Qt's default dashed line on top
@@ -125,9 +147,9 @@ class NodeItem(QGraphicsPathItem):
         elif self.has_error:
             self.setPen(QPen(QColor(theme.ERROR), 3))
         elif self.isSelected():
-            self.setPen(QPen(QColor(theme.PINK), 3))
+            self.setPen(QPen(QColor(theme.ACCENT), 3))
         else:
-            self.setPen(QPen(QColor(theme.MINT), 2))
+            self.setPen(QPen(QColor(theme.NODE_BORDER), 1.5))
 
     def set_error(self, has_error: bool):
         if has_error != self.has_error:
@@ -155,7 +177,7 @@ class EdgeItem(QGraphicsPathItem):
     def __init__(self, src: NodeItem, sport: int, dst: NodeItem, dport: int):
         super().__init__()
         self.src, self.sport, self.dst, self.dport = src, sport, dst, dport
-        self.color = QColor(TYPE_COLOR.get(src.node.OUTPUTS[sport][1], theme.CYAN))
+        self.color = QColor(theme.type_color(src.node.OUTPUTS[sport][1]))
         self.setZValue(-1)
         self.setFlag(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable)
         self.setPen(QPen(self.color, 3, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
@@ -170,7 +192,7 @@ class EdgeItem(QGraphicsPathItem):
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
-            self.setPen(QPen(QColor(theme.PINK) if value else self.color, 5 if value else 3,
+            self.setPen(QPen(QColor(theme.ACCENT) if value else self.color, 5 if value else 3,
                              Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
         return super().itemChange(change, value)
 
@@ -189,7 +211,7 @@ class GraphCanvas(QGraphicsView):
         self._scene = QGraphicsScene(self)
         self.setScene(self._scene)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
-        self.setBackgroundBrush(QBrush(QColor(theme.WHITE)))
+        self.setBackgroundBrush(QBrush(QColor(theme.CANVAS)))
         self.setAcceptDrops(True)
         # Controls: left-drag on empty space = rubber-band select; middle-drag = pan the canvas; Ctrl+wheel = zoom around the cursor; wheel = scroll vertically
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -305,7 +327,7 @@ class GraphCanvas(QGraphicsView):
             add(T("全部選取"), self.select_all, "Ctrl+A")
             menu.addSeparator()
             add(T("整理流程（自動排版）"), self.auto_arrange, "Ctrl+L")
-            add(T("縮放到全部可見"), self.fit_all, "F")
+            add(T("縮放到全部可見"), self.fit_all_strict, "F")
         menu.exec(e.globalPos())
 
     def mouseDoubleClickEvent(self, e):
@@ -342,12 +364,28 @@ class GraphCanvas(QGraphicsView):
                 self._items[nid].setSelected(True)
             self.graph_edited.emit()
 
+    def drawBackground(self, painter, rect):
+        """Canvas color plus a faint dot grid, which makes the zoom level and the distances between nodes readable."""
+        painter.fillRect(rect, QColor(theme.CANVAS))
+        step = 24
+        painter.setPen(QPen(QColor(theme.DOT), 1.6))
+        x0, y0 = int(rect.left() // step * step), int(rect.top() // step * step)
+        if (rect.width() / step) * (rect.height() / step) > 40000:      # zoomed far out: skip the dots instead of drawing a hundred thousand of them
+            return
+        y = y0
+        while y < rect.bottom():
+            x = x0
+            while x < rect.right():
+                painter.drawPoint(QPointF(x, y))
+                x += step
+            y += step
+
     def drawForeground(self, painter, rect):
         """Show a one-line hint when the canvas is empty, so people are not left staring at a blank page without knowing how to start."""
         if self._items:
             return
         painter.setPen(QColor(theme.MUTED))
-        painter.setFont(QFont("Microsoft JhengHei", 11))
+        painter.setFont(theme.qfont(1.0))
         painter.drawText(self.mapToScene(self.viewport().rect()).boundingRect(), Qt.AlignmentFlag.AlignCenter,
                          T("從左側模塊庫按兩下節點，或用上方「範例」選單載入一個流程"))
 
@@ -379,8 +417,11 @@ class GraphCanvas(QGraphicsView):
         vis = self.mapToScene(self.viewport().rect()).boundingRect()
         self._scene.setSceneRect(self._scene.itemsBoundingRect().adjusted(-3000, -3000, 3000, 3000).united(vis))
 
-    def fit_all(self):
-        """Zoom to just fit all nodes (after loading a project and on F). With very few nodes it does not zoom in, so the boxes do not become absurdly large."""
+    def fit_all(self, strict: bool = False):
+        """Zoom to fit all nodes. With very few nodes it does not zoom in, so the boxes do not become absurdly large.
+        Unless `strict`, it also does not zoom out so far that the text becomes small: below about 10 pt on screen the flow is shown at that size starting
+        from its left end (a long flow then needs scrolling), because text people cannot read is worse than a flow that does not fit. The key F and the
+        menu ask for the strict version when the user explicitly wants to see everything."""
         rect = self._scene.itemsBoundingRect()
         if rect.isEmpty():
             return
@@ -388,6 +429,16 @@ class GraphCanvas(QGraphicsView):
         self.fitInView(rect.adjusted(-30, -30, 30, 30), Qt.AspectRatioMode.KeepAspectRatio)
         if self.transform().m11() > 1.0:
             self.resetTransform()
+            return
+        readable = max(0.5, min(1.0, 10.0 / (0.96 * theme.BASE_PT)))
+        if not strict and self.transform().m11() < readable:
+            self.resetTransform()
+            self.scale(readable, readable)
+            vp = self.viewport()
+            self.centerOn(QPointF(rect.left() - 30 + vp.width() / (2 * readable), rect.center().y()))
+
+    def fit_all_strict(self):
+        self.fit_all(strict=True)
 
     def mark_errors(self, errors: dict):
         for nid, it in self._items.items():
@@ -457,7 +508,7 @@ class GraphCanvas(QGraphicsView):
         if isinstance(item, PortItem) and item.is_output and e.button() == Qt.MouseButton.LeftButton:
             self._drag_src = item
             self._temp = QGraphicsPathItem()
-            self._temp.setPen(QPen(QColor(TYPE_COLOR.get(item.port_type, theme.PINK)), 3, Qt.PenStyle.DashLine))
+            self._temp.setPen(QPen(QColor(theme.type_color(item.port_type)), 3, Qt.PenStyle.DashLine))
             self._scene.addItem(self._temp)
             return
         self._press_pos = {nid: tuple(n.pos) for nid, n in self.graph.nodes.items()}
@@ -500,7 +551,7 @@ class GraphCanvas(QGraphicsView):
         if e.key() in (Qt.Key.Key_Delete, Qt.Key.Key_Backspace):
             self.delete_selected()
         elif e.key() == Qt.Key.Key_F:
-            self.fit_all()
+            self.fit_all(strict=True)
         elif e.key() == Qt.Key.Key_D and e.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.duplicate_selected()
         elif e.key() == Qt.Key.Key_B and e.modifiers() == Qt.KeyboardModifier.NoModifier:

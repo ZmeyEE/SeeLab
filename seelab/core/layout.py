@@ -11,8 +11,15 @@ When only the nodes in `ids` are arranged (two or more selected on the canvas), 
 shortcut: the barycenter method is a heuristic and does not guarantee the fewest crossings; for hundreds of nodes or an optimal result use a graph layout package (for example Graphviz dot).
 """
 
-NODE_W, HEAD_H, ROW_H, FOOT_H = 210, 30, 22, 18       # Same as the node size in ui/canvas.py (a test compares them)
-X_GAP, Y_GAP, GROUP_GAP = 70, 36, 70
+NODE_W, HEAD_H, ROW_H, FOOT_H = 250, 38, 28, 22       # Same as the node size in ui/canvas.py (a test compares them); the canvas rescales both with the text size
+X_GAP, Y_GAP, GROUP_GAP = 80, 40, 80
+
+
+def set_metrics(node_w: int, head_h: int, row_h: int, foot_h: int, scale: float = 1.0) -> None:
+    """Change the node size the layout assumes (the UI calls this when the user picks another text size, so arranged nodes still do not overlap)."""
+    global NODE_W, HEAD_H, ROW_H, FOOT_H, X_GAP, Y_GAP, GROUP_GAP
+    NODE_W, HEAD_H, ROW_H, FOOT_H = node_w, head_h, row_h, foot_h
+    X_GAP, Y_GAP, GROUP_GAP = round(80 * scale), round(40 * scale), round(80 * scale)
 
 
 def node_height(node) -> float:
@@ -104,6 +111,17 @@ def auto_layout(graph, ids=None) -> dict[str, tuple[float, float]]:
             result[n] = (ox + x, oy + y0 + y)
         y0 += total + GROUP_GAP
     return result
+
+
+def overlaps(graph) -> bool:
+    """Whether any two nodes cover each other at the current node size. Flows saved when nodes were narrower (or examples written for them) can overlap
+    after the node size grew; the window then arranges them once on loading."""
+    boxes = [(n.pos[0], n.pos[1], n.pos[0] + NODE_W, n.pos[1] + node_height(n)) for n in graph.nodes.values()]
+    for i, a in enumerate(boxes):
+        for b in boxes[i + 1:]:
+            if a[0] < b[2] - 2 and b[0] < a[2] - 2 and a[1] < b[3] - 2 and b[1] < a[3] - 2:
+                return True
+    return False
 
 
 def apply_layout(graph, ids=None) -> int:

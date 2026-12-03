@@ -88,20 +88,23 @@ class RangeSlider(QWidget):
         p = QPainter(self)
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         r = self._plot_rect()
-        p.setPen(QPen(QColor(theme.MINT), 1))
-        p.setBrush(QColor(theme.WHITE))
-        p.drawRoundedRect(r, 5, 5)
+        p.setPen(QPen(QColor(theme.BORDER_STRONG), 1))
+        p.setBrush(QColor(theme.SURFACE2))
+        p.drawRoundedRect(r, 6, 6)
 
         if self.hist is not None and self.hist.max() > 0:
             h = np.sqrt(self.hist)                    # Square-root compression: a few very tall bars do not flatten the rest
             h = h / h.max()
             w = r.width() / len(h)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(theme.MINT))
+            hc = QColor(theme.MUTED)
+            hc.setAlpha(110)
+            p.setBrush(hc)
             for i, v in enumerate(h):
                 p.drawRect(QRectF(r.left() + i * w, r.bottom() - v * r.height() * 0.92, w + 0.5, v * r.height() * 0.92))
 
-        sel = QColor(229, 193, 197, 130)
+        sel = QColor(theme.ACCENT)
+        sel.setAlpha(70)
         p.setBrush(sel); p.setPen(Qt.PenStyle.NoPen)
         x_lo, x_hi = self._x(self.lo), self._x(self.hi)
         if self.lo <= self.hi:
@@ -110,10 +113,10 @@ class RangeSlider(QWidget):
             p.drawRect(QRectF(x_lo, r.top(), r.right() - x_lo, r.height()))
             p.drawRect(QRectF(r.left(), r.top(), x_hi - r.left(), r.height()))
 
-        p.setPen(QPen(QColor(theme.PINK).darker(130), 2))
+        p.setPen(QPen(QColor(theme.ACCENT), 2))
         for x in (x_lo, x_hi):
             p.drawLine(int(x), int(r.top()), int(x), int(r.bottom()))
-            p.setBrush(QColor(theme.PINK).darker(130))
+            p.setBrush(QColor(theme.ACCENT))
             p.drawEllipse(QRectF(x - 4, r.top() - 4, 8, 8))
         p.end()
 

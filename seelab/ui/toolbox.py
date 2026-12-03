@@ -14,6 +14,7 @@ from PyQt6.QtWidgets import QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVB
 from ..core.catalog import grouped, missing_requirements, search
 from ..core import node as node_mod
 from ..core.node import NODE_TYPES, TYPE_LABEL, title_of
+from . import theme
 from ..plugins import catalog as plugin_catalog
 from ..plugins import modules
 from .canvas import MIME_NODE
@@ -74,10 +75,10 @@ class Toolbox(QWidget):
         self.tree.itemDoubleClicked.connect(self._on_double)
         self.tree.currentItemChanged.connect(self._on_current)
         self.count_label = QLabel("")
-        self.count_label.setStyleSheet("color: #888888; font-weight: normal;")
+        self.count_label.setStyleSheet(f"color: {theme.MUTED};")
         self.detail = QLabel(T("選一個節點看說明"))
         self.detail.setWordWrap(True)
-        self.detail.setStyleSheet("font-weight: normal;")
+        self.detail.setStyleSheet(f"color: {theme.TEXT};")
         lay = QVBoxLayout(self)
         lay.setContentsMargins(0, 0, 0, 0)
         lay.addWidget(self.search_box)

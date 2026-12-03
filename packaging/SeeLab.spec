@@ -65,5 +65,6 @@ a = Analysis([os.path.join(ROOT, "main.py")], pathex=[ROOT], binaries=binaries, 
 DROP = {"opengl32sw.dll", "Qt6Pdf.dll", "opencv_videoio_ffmpeg481_64.dll"}
 a.binaries = [b for b in a.binaries if os.path.basename(b[0]) not in DROP]
 pyz = PYZ(a.pure)
-exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SeeLab", console=False)
+exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="SeeLab", console=False,
+          icon=os.path.join(ROOT, "packaging", "SeeLab.ico"))      # drawn by tools/make_icon.py from the same code as the window icon
 coll = COLLECT(exe, a.binaries, a.datas, name="SeeLab")

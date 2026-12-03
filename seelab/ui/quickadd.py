@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import QDialog, QLabel, QLineEdit, QListWidget, QListWidget
 from ..core.catalog import search
 from ..core.node import title_of
 from ..core.i18n import T
+from . import theme
 
 FRAG_PREFIX = "fragment:"          # A list item whose type starts with this is a custom module (followed by the fragment file name)
 
@@ -26,7 +27,7 @@ class QuickAddPopup(QDialog):
         self.edit.setClearButtonEnabled(True)
         self.list = QListWidget()
         self.hint = QLabel(T("↑↓ 選擇　Enter 新增　Esc 取消"))
-        self.hint.setStyleSheet("color: #888888; font-weight: normal;")
+        self.hint.setStyleSheet(f"color: {theme.MUTED};")
         lay = QVBoxLayout(self)
         lay.addWidget(self.edit)
         lay.addWidget(self.list, 1)

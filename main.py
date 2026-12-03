@@ -21,7 +21,7 @@ from seelab.core import Graph
 from seelab.core.demo import default_graph
 from seelab.core.templates import build as build_template
 from seelab.ui.main_window import MainWindow
-from seelab.ui.theme import GLOBAL_STYLE
+from seelab.ui import icons, theme
 
 
 def log_path() -> str:
@@ -87,11 +87,20 @@ def main(argv: list[str]) -> int:
     from PyQt6.QtCore import Qt
     # Windows display scaling of 125% / 150% would otherwise be rounded to 100% / 200% and look blurry or oversized; must be set before the QApplication exists
     QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
+    if sys.platform == "win32":
+        try:                                           # Own taskbar identity: the taskbar shows the SeeLab icon and groups the windows under it (not under python.exe)
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ZmeyEE.SeeLab")
+        except Exception:  # noqa: BLE001  cosmetic only
+            pass
     app = QApplication(argv)
+    app.setWindowIcon(icons.app_icon())
     install_excepthook()
     from seelab import bootstrap
     bad_modules = bootstrap.init()
-    app.setStyleSheet(GLOBAL_STYLE)
+    from seelab.core import appdata
+    saved = appdata.get("theme")
+    theme.apply(app, saved if saved in ("system", "light", "dark") else "system", appdata.get("ui_size"))      # follows the Windows color mode unless the user chose one
     args = app.arguments()[1:]
     if args[:1] == ["--demo-image"] and len(args) > 1:
         graph, path = default_graph(args[1]), None

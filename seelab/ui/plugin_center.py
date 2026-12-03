@@ -12,7 +12,7 @@ import os
 import threading
 
 from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
-from PyQt6.QtGui import QDesktopServices
+from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTableWidget,
                              QTableWidgetItem, QVBoxLayout, QWidget)
@@ -21,6 +21,7 @@ from ..core import appdata
 from ..core.node import NODE_TYPES, title_of
 from ..plugins import catalog, installer, modules
 from ..core.i18n import T
+from . import theme
 
 KIND_TABS = (("功能包", "pack"), ("模型", "model"), ("範例素材", "asset"))
 
@@ -67,6 +68,7 @@ class PluginCenter(QWidget):
         # ----- Top: data locations -----
         self.lbl_home = QLabel(T("資料資料夾：{0}", appdata.app_home()))
         self.lbl_home.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.lbl_home.setStyleSheet(f"color: {theme.MUTED};")
         self.lbl_models = QLabel()
         self.btn_models = QPushButton(T("更改模型資料夾…"))
         self.btn_models.clicked.connect(self.change_model_dir)
@@ -106,6 +108,8 @@ class PluginCenter(QWidget):
         prog.addWidget(self.btn_cancel)
 
         lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 10, 12, 10)
+        lay.setSpacing(8)
         lay.addLayout(top)
         lay.addWidget(self.inner, 1)
         lay.addLayout(prog)
@@ -169,7 +173,7 @@ class PluginCenter(QWidget):
                 text = T("未安裝") if kind == "pack" else T("未下載")
             cell = self.tables[kind].item(r, 4)
             cell.setText(text)
-            cell.setForeground(Qt.GlobalColor.darkGreen if ok else Qt.GlobalColor.black)
+            cell.setForeground(QColor(theme.OK if ok else theme.TEXT))          # theme colors: a fixed dark green was unreadable on the dark theme
             inst.setEnabled(not ok and not busy and not clash)
             rem.setEnabled(ok and not busy)
         self.lbl_models.setText(T("模型資料夾：{0}", catalog.model_root()))
