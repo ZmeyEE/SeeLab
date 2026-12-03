@@ -1,0 +1,7 @@
+# 核心（exe 版內建的就是這些）。其餘功能包不用手動裝：啟動後在「擴充中心」分頁一鍵下載。
+# 要一次裝齊所有功能包（開發、跑完整測試）請用 requirements-full.txt。
+PyQt6
+opencv-contrib-python
+numpy
+mss
+Pillow

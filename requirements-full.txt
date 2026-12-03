@@ -1,0 +1,17 @@
+# 完整開發環境：核心加上所有功能包（也可只裝 requirements.txt，其餘在擴充中心按需下載）
+PyQt6
+opencv-contrib-python
+numpy
+mss
+# 深度學習與辨識（對應節點需要；詳見 README 第 1 節）
+ultralytics
+mediapipe
+rapidocr-onnxruntime
+zxing-cpp
+supervision
+trackers
+scikit-image
+imagehash
+timm
+transformers==4.57.6   # 5.x 要求 torch>=2.6；目前沿用系統的 torch 2.5.1+cu121
+# torch 與 torchvision 沿用系統安裝（GPU 版），不要在 venv 內另裝 CPU 版

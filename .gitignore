@@ -1,0 +1,12 @@
+# Runtime user data (models, plugins, settings, autosaves)
+data/
+dist/
+build/
+runs/
+weights/
+__pycache__/
+*.pyc
+.venv/
+# Error log and self-check report written next to the program
+錯誤記錄.txt
+自我檢查.txt
