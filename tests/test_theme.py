@@ -266,6 +266,17 @@ class IconTest(unittest.TestCase):
             self.assertEqual(img.pixelColor(s // 2, s // 2).alpha(), 255, s)
         self.assertFalse(icons.app_icon().isNull())
 
+    def test_app_icon_keeps_the_coral_accent_small_and_warm_white_elsewhere(self):
+        """Design rule: one small coral accent (the result node, or the single dot under 40 px) and no pure white."""
+        accent = icons.QColor(icons.BRAND_ACCENT)
+        for s in (16, 24, 32):
+            c = icons.brand_image(s).pixelColor(s // 2, s // 2)
+            self.assertLess(abs(c.red() - accent.red()) + abs(c.green() - accent.green()) + abs(c.blue() - accent.blue()), 30, s)
+        big = icons.brand_image(256)
+        c = big.pixelColor(172, 128)                              # the last node of the pipeline
+        self.assertLess(abs(c.red() - accent.red()) + abs(c.green() - accent.green()) + abs(c.blue() - accent.blue()), 30)
+        self.assertNotEqual(big.pixelColor(84, 128).name(), "#ffffff")
+
     def test_ico_file_is_valid_and_has_the_sizes_windows_asks_for(self):
         data = icons.ico_bytes()
         reserved, kind, count = struct.unpack("<HHH", data[:6])

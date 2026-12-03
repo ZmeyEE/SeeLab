@@ -7,7 +7,7 @@ Toolbar icons are drawn on a 24 x 24 grid; the application icon on a 256 x 256 g
 import struct
 
 from PyQt6.QtCore import QBuffer, QByteArray, QIODevice, QPointF, QRectF, Qt
-from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
+from PyQt6.QtGui import (QBrush, QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap)
 
 
 def _image(size: int) -> tuple[QImage, QPainter]:
@@ -102,13 +102,14 @@ def draw_asset(name: str, path: str, tokens: dict) -> None:
 
 # ----------------------------------------------------------------------------- the SeeLab icon
 BRAND_TOP, BRAND_BOTTOM = "#4BB39F", "#25705F"            # a calm sage teal (no blue-black), saturation about 45 %
-BRAND_PINK_LIGHT, BRAND_PINK = "#F2BCC8", "#CF6A83"
-BRAND_INK = "#16232B"
+BRAND_CREAM = "#F7F2E8"                                   # warm white, no pure white
+BRAND_ACCENT = "#EE8B73"                                  # the one small warm accent (coral)
 
 
 def brand_image(size: int) -> QImage:
-    """The application icon: an eye (see) whose iris is the pink of the theme, above a three-node pipeline (lab: nodes wired together).
-    Under 40 pixels the pipeline is dropped and the eye is enlarged, because details smaller than a pixel only make mush."""
+    """The application icon: four detection-frame corners (recognition) around a three-node pipeline (nodes wired together)
+    whose last node is the coral accent (the result). Under 40 pixels the pipeline collapses to one big coral dot and the
+    strokes get thicker, because details smaller than a pixel only make mush."""
     img, p = _image(size)
     p.scale(size / 256, size / 256)
     small = size < 40
@@ -116,29 +117,24 @@ def brand_image(size: int) -> QImage:
     g.setColorAt(0, QColor(BRAND_TOP)); g.setColorAt(1, QColor(BRAND_BOTTOM))
     p.setPen(Qt.PenStyle.NoPen); p.setBrush(QBrush(g))
     p.drawRoundedRect(QRectF(6, 6, 244, 244), 58, 58)
-    cy = 128 if small else 112
-    k = 1.12 if small else 1.0                                                 # the eye is larger in the small versions
-    half_w, half_h = 98 * k, 60 * k
-    eye = QPainterPath()
-    eye.moveTo(128 - half_w, cy)
-    eye.cubicTo(128 - half_w * 0.55, cy - half_h * 1.45, 128 + half_w * 0.55, cy - half_h * 1.45, 128 + half_w, cy)
-    eye.cubicTo(128 + half_w * 0.55, cy + half_h * 1.45, 128 - half_w * 0.55, cy + half_h * 1.45, 128 - half_w, cy)
-    eye.closeSubpath()
-    p.setBrush(QColor("#F8FAFB")); p.drawPath(eye)
-    iris_r = 50 * k
-    rg = QRadialGradient(QPointF(128, cy), iris_r)
-    rg.setColorAt(0, QColor(BRAND_PINK_LIGHT)); rg.setColorAt(1, QColor(BRAND_PINK))
-    p.setBrush(QBrush(rg)); p.drawEllipse(QPointF(128, cy), iris_r, iris_r)
-    p.setBrush(QColor(BRAND_INK)); p.drawEllipse(QPointF(128, cy), 25 * k, 25 * k)
-    p.setBrush(QColor(255, 255, 255, 235)); p.drawEllipse(QPointF(128 - 10 * k, cy - 11 * k), 8.5 * k, 8.5 * k)
-    if not small:
-        ys = 206
-        p.setPen(_pen("#FFFFFF", 6)); p.setBrush(Qt.BrushStyle.NoBrush)
-        pen = _pen("#FFFFFF", 6); pen.setColor(QColor(255, 255, 255, 190)); p.setPen(pen)
-        p.drawLine(QPointF(70, ys), QPointF(186, ys))
-        p.setPen(Qt.PenStyle.NoPen); p.setBrush(QColor("#FFFFFF"))
-        for x in (64, 128, 192):
-            p.drawEllipse(QPointF(x, ys), 12.5, 12.5)
+    lo, hi, arm = 58, 198, 52                                  # corners of the frame and the length of each arm
+    p.setBrush(Qt.BrushStyle.NoBrush)
+    p.setPen(_pen(BRAND_CREAM, 20 if small else 15))
+    for cx, cy, sx, sy in ((lo, lo, 1, 1), (hi, lo, -1, 1), (lo, hi, 1, -1), (hi, hi, -1, -1)):
+        corner = QPainterPath(QPointF(cx, cy + sy * arm))
+        corner.lineTo(cx, cy)
+        corner.lineTo(cx + sx * arm, cy)
+        p.drawPath(corner)
+    p.setPen(Qt.PenStyle.NoPen)
+    if small:
+        p.setBrush(QColor(BRAND_ACCENT)); p.drawEllipse(QPointF(128, 128), 30, 30)
+    else:
+        p.setPen(_pen(BRAND_CREAM, 8)); p.drawLine(QPointF(84, 128), QPointF(172, 128))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(BRAND_CREAM))
+        for x in (84, 128):
+            p.drawEllipse(QPointF(x, 128), 14, 14)
+        p.setBrush(QColor(BRAND_ACCENT)); p.drawEllipse(QPointF(172, 128), 21, 21)
     p.end()
     return img
 
