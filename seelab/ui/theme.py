@@ -237,6 +237,10 @@ def stylesheet() -> str:
     QTabBar::tab:hover {{ color: {t['text']}; }}
     QTabBar::tab:selected {{ color: {t['accent']}; border-bottom: 3px solid {t['accent']}; }}
 
+    QMainWindow::separator {{ background-color: transparent; width: 8px; height: 8px; }}
+    QMainWindow::separator:hover {{ background-color: {t['accent_soft']}; border-radius: 3px; }}
+    QDockWidget {{ font-weight: 600; color: {t['muted']}; }}
+    QDockWidget::title {{ background-color: {t['surface2']}; border: 1px solid {t['border']}; border-radius: 8px; padding: {px(6)}px {px(10)}px; text-align: left; }}
     QSplitter::handle {{ background-color: transparent; }}
     QSplitter::handle:hover {{ background-color: {t['accent_soft']}; border-radius: 3px; }}
     QScrollArea {{ background: transparent; border: none; }}

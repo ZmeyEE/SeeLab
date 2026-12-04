@@ -21,6 +21,7 @@ DEFAULTS = {
     "name_mode": "",            # Node name display: zh / en / both; empty = follow the UI language
     "recent_files": [],         # Recently opened projects (at most 10)
     "last_dir": "",             # The folder of the last file chosen; the next file dialog starts there
+    "dock_state": "",           # Arrangement of the dockable panels (base64 of QMainWindow.saveState); empty = default layout
 }
 
 

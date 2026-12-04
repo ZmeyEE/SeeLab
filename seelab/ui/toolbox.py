@@ -9,7 +9,8 @@
 The node list is generated from the registry, so adding a node class adds an entry here automatically (call refresh after custom modules load).
 """
 from PyQt6.QtCore import QMimeData, Qt, pyqtSignal
-from PyQt6.QtWidgets import QLabel, QLineEdit, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
+from PyQt6.QtGui import QColor, QFont, QPen
+from PyQt6.QtWidgets import QLabel, QLineEdit, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget
 
 from ..core.catalog import grouped, missing_requirements, search
 from ..core import node as node_mod
@@ -21,11 +22,47 @@ from .canvas import MIME_NODE
 from .quickadd import FRAG_PREFIX
 from ..core.i18n import T
 
-FRAG_CATEGORY = "自訂模塊"
+FRAG_CATEGORY = "自訂模組"
+
+
+class _CategoryDelegate(QStyledItemDelegate):
+    """Draws a thin line above every category row except the first, so categories are easy to tell apart when several are open."""
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)
+        if not index.parent().isValid() and index.row() > 0:
+            painter.save()
+            painter.setPen(QPen(QColor(theme.tokens()["border_strong"]), 1))
+            y = option.rect.top()
+            painter.drawLine(0, y, option.widget.viewport().width(), y)
+            painter.restore()
 
 
 class NodeTree(QTreeWidget):
-    """Tree list from which node entries can be dragged out; category rows cannot be dragged."""
+    """Tree list from which node entries can be dragged out; category rows cannot be dragged.
+    A click anywhere on a category row opens or closes it (not only the small arrow on the left)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setExpandsOnDoubleClick(False)         # a double click is handled below like a second click, otherwise it would toggle twice
+        self.setItemDelegate(_CategoryDelegate(self))
+
+    def _toggle_category(self, event) -> bool:
+        """Toggle the category row under a left click; True when the event was used. The arrow is handled here too, so it never toggles twice."""
+        item = self.itemAt(event.position().toPoint())
+        if event.button() == Qt.MouseButton.LeftButton and item is not None and item.parent() is None and item.childCount():
+            item.setExpanded(not item.isExpanded())
+            event.accept()
+            return True
+        return False
+
+    def mousePressEvent(self, event):
+        if not self._toggle_category(event):
+            super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self._toggle_category(event):
+            super().mouseDoubleClickEvent(event)
 
     def mimeData(self, items):
         mime = QMimeData()
@@ -35,6 +72,12 @@ class NodeTree(QTreeWidget):
                 mime.setData(MIME_NODE, t.encode("utf-8"))
                 break
         return mime
+
+
+def _bold(font: QFont) -> QFont:
+    f = QFont(font)
+    f.setBold(True)
+    return f
 
 
 def port_text(cls) -> str:
@@ -97,6 +140,7 @@ class Toolbox(QWidget):
         self.tree.clear()
         for cat, classes in grouped(hits).items():
             top = QTreeWidgetItem([T("{0}（{1}）", T(cat), len(classes))])
+            top.setFont(0, _bold(self.tree.font()))
             top.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.tree.addTopLevelItem(top)
             for c in classes:
@@ -110,12 +154,13 @@ class Toolbox(QWidget):
         frags = {f: n for f, n in modules.list_fragments().items() if all(t in n.lower() for t in text.lower().split())}
         if frags:
             top = QTreeWidgetItem([T("{0}・流程片段（{1}）", FRAG_CATEGORY, len(frags))])
+            top.setFont(0, _bold(self.tree.font()))
             top.setFlags(Qt.ItemFlag.ItemIsEnabled)
             self.tree.addTopLevelItem(top)
             for fname, label in frags.items():
                 it = QTreeWidgetItem([label])
                 it.setData(0, Qt.ItemDataRole.UserRole, FRAG_PREFIX + fname)
-                it.setToolTip(0, T("你存的自訂模塊：按兩下整段插入目前流程"))
+                it.setToolTip(0, T("你存的自訂模組：按兩下整段插入目前流程"))
                 it.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsSelectable | Qt.ItemFlag.ItemIsDragEnabled)
                 top.addChild(it)
             top.setExpanded(bool(text.strip()))
@@ -134,7 +179,7 @@ class Toolbox(QWidget):
         if not t:
             return
         if t.startswith(FRAG_PREFIX):
-            self.detail.setText(T("自訂模塊（流程片段）：按兩下或拖曳到畫布，整段插入。"))
+            self.detail.setText(T("自訂模組（流程片段）：按兩下或拖曳到畫布，整段插入。"))
             return
         c = NODE_TYPES[t]
         names = names_block(c)

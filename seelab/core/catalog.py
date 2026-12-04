@@ -12,7 +12,7 @@ from .names_en import CATEGORIES_EN
 from .node import NODE_TYPES, Node, TYPE_LABEL
 
 CATEGORY_ORDER = ["來源", "色彩", "濾波", "形態學", "門檻", "邊緣", "幾何", "輪廓與形狀", "特徵",
-                  "偵測", "運動", "深度學習", "運算", "繪製與輸出", "自訂模塊", "其他"]
+                  "偵測", "運動", "深度學習", "運算", "繪製與輸出", "自訂模組", "其他"]
 
 
 def ensure_category(name: str) -> None:

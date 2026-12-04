@@ -52,5 +52,5 @@ CATEGORIES_EN = {
     "來源": "Source", "色彩": "Color", "濾波": "Filter", "形態學": "Morphology", "門檻": "Threshold", "邊緣": "Edge",
     "幾何": "Geometry", "輪廓與形狀": "Contours and shapes", "特徵": "Features", "偵測": "Detection",
     "運動": "Motion", "深度學習": "Deep learning", "運算": "Compute and combine", "繪製與輸出": "Draw and output",
-    "自訂模塊": "Custom modules", "其他": "Other",
+    "自訂模組": "Custom modules", "其他": "Other",
 }

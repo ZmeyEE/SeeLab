@@ -9,15 +9,18 @@ Division of labor: the Graph is the data (nodes, edges); the graphics items here
 Whether a connection is legal is decided by Graph.connect (no cycles, not to itself, compatible types, one edge per input port); the view does not repeat the rules.
 """
 import json
+import math
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QFont, QFontMetrics, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextOption
 from PyQt6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsScene,
                              QMenu, QGraphicsTextItem, QGraphicsView, QStyle)
 
 from ..core import layout
+from ..core.catalog import missing_requirements
 from ..core.graph import Graph
 from ..core.node import NODE_TYPES, TYPE_LABEL, compatible, title_of
+from ..plugins import catalog as plugin_catalog
 from . import theme
 from ..core.i18n import T
 
@@ -38,28 +41,6 @@ def _bezier(p0: QPointF, p1: QPointF) -> QPainterPath:
     path = QPainterPath(p0)
     dx = max(abs(p1.x() - p0.x()), 40)
     path.cubicTo(QPointF(p0.x() + dx * 0.5, p0.y()), QPointF(p1.x() - dx * 0.5, p1.y()), p1)
-    return path
-
-
-def _routed(p0: QPointF, p1: QPointF, blockers: list[QRectF]) -> QPainterPath:
-    """Edge path: a Bezier curve by default; if it passes through other nodes (drawn behind a node the line would look like it comes out of that node),
-    it is rerouted above or below those nodes (the side closer to the midpoint of the line) and then joins the end point.
-    shortcut: only "passing through" is checked; the detour arc itself is not checked against a third node. When nodes are crowded, just drag them apart.
-    """
-    straight = _bezier(p0, p1)
-    hit = [r for r in blockers if any(r.contains(straight.pointAtPercent(i / 40)) for i in range(1, 40))]
-    if not hit:
-        return straight
-    top, bottom = min(r.top() for r in hit) - 26, max(r.bottom() for r in hit) + 26
-    mid_y = (p0.y() + p1.y()) / 2
-    y = top if abs(mid_y - top) <= abs(mid_y - bottom) else bottom
-    # Climb to the detour height before the left edge of the blocking node and come back down to the end point after its right edge (starting the climb right above the node would cut the curve into the node)
-    ax = max(min(r.left() for r in hit) - 22, p0.x() + 14)
-    bx = min(max(r.right() for r in hit) + 22, p1.x() - 14)
-    path = QPainterPath(p0)
-    path.cubicTo(QPointF(ax, p0.y()), QPointF(ax - 14, y), QPointF(ax, y))
-    path.lineTo(bx, y)
-    path.cubicTo(QPointF(bx + 14, y), QPointF(bx, p1.y()), p1)
     return path
 
 
@@ -127,7 +108,33 @@ class NodeItem(QGraphicsPathItem):
         for i, (name, tp) in enumerate(node.OUTPUTS):
             self.out_ports.append(PortItem(self, i, True, y_of(i), name, tp))
             self._port_label(T(name), NODE_W - 12, y_of(i), left=False)
+        self.missing_cover = None
+        miss = missing_requirements(type(node))
+        if miss:
+            self._add_missing_cover(miss[0])
         self.setPos(*node.pos)
+
+    def _add_missing_cover(self, module: str):
+        """A node whose feature pack is not installed stays usable on the canvas (a flow saved elsewhere still opens) but is greyed out
+        and says why, so nobody wonders why it fails: the cover lets mouse clicks through, so the node can still be moved, selected and deleted."""
+        pack = plugin_catalog.pack_for_module(module)
+        name = T(pack.title) if pack else module
+        cover = QGraphicsPathItem(self.path(), self)
+        grey = QColor(80, 80, 80, 208) if theme.name() == "light" else QColor(14, 14, 14, 215)
+        cover.setBrush(QBrush(grey))
+        cover.setPen(QPen(Qt.PenStyle.NoPen))
+        cover.setZValue(3)                                         # above the ports and labels
+        cover.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        label = QGraphicsTextItem(cover)
+        label.setPlainText(T("未安裝：{0}", name) + "\n" + T("到「擴充中心」安裝後才能使用"))
+        label.setDefaultTextColor(QColor("#ffffff"))
+        label.setFont(theme.qfont(0.84, bold=True))
+        label.setTextWidth(NODE_W - 20)
+        label.document().setDefaultTextOption(QTextOption(Qt.AlignmentFlag.AlignCenter))
+        label.setPos(10, max((self.height - label.boundingRect().height()) / 2, 0))
+        label.setAcceptedMouseButtons(Qt.MouseButton.NoButton)
+        self.setToolTip(plugin_catalog.hint_for_module(module))
+        self.missing_cover = cover
 
     def _port_label(self, text: str, x: float, y: float, left: bool):
         t = QGraphicsTextItem(text, self)
@@ -168,7 +175,7 @@ class NodeItem(QGraphicsPathItem):
             self.node.pos = (self.pos().x(), self.pos().y())
             sc = self.scene()
             # Moving one node can make other edges start (or stop) passing through it, so the edges of the whole graph are recomputed
-            for e in ([i for i in sc.items() if isinstance(i, EdgeItem)] if sc else self.edges):
+            for e in self.edges:
                 e.refresh()
         return super().itemChange(change, value)
 
@@ -185,10 +192,9 @@ class EdgeItem(QGraphicsPathItem):
         self.refresh()
 
     def refresh(self):
-        sc = self.scene()
-        blockers = [n.sceneBoundingRect().adjusted(-4, -4, 4, 4) for n in sc.items()
-                    if isinstance(n, NodeItem) and n is not self.src and n is not self.dst] if sc else []
-        self.setPath(_routed(self.src.out_ports[self.sport].center(), self.dst.in_ports[self.dport].center(), blockers))
+        """A plain curve from the output port to the input port (horizontal at both ends). It ignores other nodes on purpose:
+        routing around them and merging wires of one output was tried (a grid A* router) and dropped as too complex for what it gives."""
+        self.setPath(_bezier(self.src.out_ports[self.sport].center(), self.dst.in_ports[self.dport].center()))
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.GraphicsItemChange.ItemSelectedHasChanged:
@@ -203,6 +209,8 @@ class GraphCanvas(QGraphicsView):
     nodes_moved = pyqtSignal()           # A node drag ended and the position really changed (for undo)
     quick_add_requested = pyqtSignal(object, bool)   # (scene coordinates, whether to connect after the selected node): open the quick-add window
     save_module_requested = pyqtSignal()             # Right-click "Save as custom module"
+    selection_changed = pyqtSignal(list)             # ids of the selected nodes, in the order they were selected (for the quick-action bar)
+    notice = pyqtSignal(str)                         # a short message for the status bar (what a quick action did)
     fragment_drop_requested = pyqtSignal(str, object)  # A custom module was dragged in from the toolbox: (fragment file name, scene coordinates)
 
     def __init__(self, graph: Graph, parent=None):
@@ -223,6 +231,7 @@ class GraphCanvas(QGraphicsView):
         self._drag_src: PortItem | None = None
         self._press_pos: dict[str, tuple] = {}     # Position of each node at mouse press; compared on release to see whether anything moved
         self._temp: QGraphicsPathItem | None = None
+        self._sel_order: list[str] = []            # selected node ids in click order: a daisy chain follows it
         self._scene.selectionChanged.connect(self._on_selection)
         self.rebuild()
 
@@ -241,13 +250,17 @@ class GraphCanvas(QGraphicsView):
             self._items[node_id].setSelected(True)
 
     # ---------- Select all, copy / paste, context menu ----------
-    def auto_arrange(self) -> int:
-        """One-click arrange: with two or more nodes selected only those are arranged, otherwise all of them; returns the number of nodes moved.
+    def auto_arrange(self, only: bool | None = None) -> int:
+        """One-click arrange; returns the number of nodes moved. only=None: with two or more nodes selected only those are arranged, otherwise all of them;
+        only=True: just the selected nodes (needs two or more); only=False: all nodes.
         The top-left corner stays in place (the whole graph does not jump away), and after arranging the view is zoomed to show everything.
         """
         from ..core.layout import apply_layout
         ids = self.selected_ids()
-        moved = apply_layout(self.graph, ids if len(ids) >= 2 else None)
+        subset = ids if (len(ids) >= 2 and only is not False) else None
+        if only is True and subset is None:
+            return 0
+        moved = apply_layout(self.graph, subset)
         if moved:
             keep = set(ids)
             self.rebuild()
@@ -257,6 +270,70 @@ class GraphCanvas(QGraphicsView):
             self.fit_all()
             self.graph_edited.emit()
         return moved
+
+    # ---------- Quick actions on a selection (the bar at the left edge of the canvas and their keys) ----------
+    def _edited(self):
+        """After a change made to the graph itself: redraw (the selection is kept) and record an undo step."""
+        self.rebuild()
+        self.graph_edited.emit()
+
+    def chain_selected(self):
+        """Daisy chain: connect the selected nodes one after another in the order they were selected (first -> second -> third ...)."""
+        ids = [i for i in self._sel_order if i in self.graph.nodes]
+        if len(ids) < 2:
+            self.notice.emit(T("先用 Ctrl+點選 選兩個以上節點"))
+            return
+        made = sum(self._auto_connect(self.graph.nodes[a], self.graph.nodes[b]) for a, b in zip(ids, ids[1:]))
+        self.notice.emit(T("串接了 {0} 條連線", made) if made else T("沒有可以接的埠（型別不合，或會繞成迴圈）"))
+        if made:
+            self._edited()
+
+    def star_selected(self):
+        """Star: the node selected first feeds every other selected node."""
+        ids = [i for i in self._sel_order if i in self.graph.nodes]
+        if len(ids) < 2:
+            self.notice.emit(T("先用 Ctrl+點選 選兩個以上節點"))
+            return
+        hub = self.graph.nodes[ids[0]]
+        made = sum(self._auto_connect(hub, self.graph.nodes[n]) for n in ids[1:])
+        self.notice.emit(T("從第一個選取的節點接出 {0} 條連線", made) if made else T("沒有可以接的埠（型別不合，或會繞成迴圈）"))
+        if made:
+            self._edited()
+
+    def unlink_selected(self):
+        """Remove the wires between the selected nodes (wires to nodes that are not selected stay)."""
+        ids = set(self.selected_ids())
+        gone = [e for e in self.graph.edges if e[0] in ids and e[2] in ids]
+        for src, sp, dst, dp in gone:
+            self.graph.disconnect(src, sp, dst, dp)
+        self.notice.emit(T("斷開了 {0} 條連線", len(gone)) if gone else T("選取的節點之間沒有連線"))
+        if gone:
+            self._edited()
+
+    def align_selected(self, edge: str):
+        """Line up the selected nodes on their top edge ("top") or left edge ("left")."""
+        nodes = [self.graph.nodes[i] for i in self.selected_ids()]
+        if len(nodes) < 2:
+            return
+        axis = 1 if edge == "top" else 0
+        target = min(n.pos[axis] for n in nodes)
+        for n in nodes:
+            n.pos = (n.pos[0], target) if axis == 1 else (target, n.pos[1])
+        self._edited()
+
+    def distribute_selected(self, axis: str):
+        """Space the selected nodes evenly between the first and the last one, horizontally ("h") or vertically ("v")."""
+        nodes = [self.graph.nodes[i] for i in self.selected_ids()]
+        if len(nodes) < 3:
+            self.notice.emit(T("等距排列至少要選三個節點"))
+            return
+        k = 0 if axis == "h" else 1
+        nodes.sort(key=lambda n: n.pos[k])
+        lo, hi = nodes[0].pos[k], nodes[-1].pos[k]
+        for i, n in enumerate(nodes):
+            v = lo + (hi - lo) * i / (len(nodes) - 1)
+            n.pos = (v, n.pos[1]) if k == 0 else (n.pos[0], v)
+        self._edited()
 
     def select_all(self):
         for it in self._items.values():
@@ -313,7 +390,7 @@ class GraphCanvas(QGraphicsView):
             add(T("複製"), self.duplicate_selected, "Ctrl+D")
             add(T("複製到剪貼簿"), self.copy_selected, "Ctrl+C")
             menu.addSeparator()
-            add(T("存成自訂模塊…"), self.save_module_requested.emit)
+            add(T("存成自訂模組…"), self.save_module_requested.emit)
             menu.addSeparator()
             add(T("刪除"), self.delete_selected, "Delete")
         elif isinstance(item, EdgeItem):
@@ -387,7 +464,7 @@ class GraphCanvas(QGraphicsView):
         painter.setPen(QColor(theme.MUTED))
         painter.setFont(theme.qfont(1.0))
         painter.drawText(self.mapToScene(self.viewport().rect()).boundingRect(), Qt.AlignmentFlag.AlignCenter,
-                         T("從左側模塊庫按兩下節點，或用上方「範例」選單載入一個流程"))
+                         T("從左側模組庫按兩下節點，或用上方「範例」選單載入一個流程"))
 
     def rebuild(self):
         """Rebuild all graphics items from the Graph (the node count is small, so rebuilding is simpler and more reliable than syncing item by item)."""
@@ -405,9 +482,8 @@ class GraphCanvas(QGraphicsView):
             e = EdgeItem(self._items[s], sp, self._items[d], dp)
             self._scene.addItem(e)
             edge_items.append(e)
-        for e in edge_items:
-            e.refresh()                       # Wait until every node and edge is in the scene before checking whether any edge passes through another node
         self._scene.blockSignals(False)
+        self._sync_selection_order()
         self._update_scene_rect()
 
     def _update_scene_rect(self):
@@ -462,12 +538,15 @@ class GraphCanvas(QGraphicsView):
         self.graph_edited.emit()
         return node
 
-    def _auto_connect(self, src, dst):
-        """Find the first type-compatible pair (src output port, dst input port) and connect it; connect nothing if none is found (the user can drag by hand)."""
-        for dport, (_, dt) in enumerate(dst.INPUTS):
+    def _auto_connect(self, src, dst) -> bool:
+        """Find the first type-compatible pair (src output port, dst input port) and connect it, preferring an input that has no wire yet;
+        connect nothing if none is found (the user can drag by hand). Returns whether a wire was made."""
+        taken = {dp for _s, _sp, d, dp in self.graph.edges if d == dst.id}
+        for dport in sorted(range(len(dst.INPUTS)), key=lambda p: p in taken):
             for sport, (_, st) in enumerate(src.OUTPUTS):
-                if compatible(st, dt) and self.graph.connect(src.id, dst.id, dport, sport):
-                    return
+                if compatible(st, dst.INPUTS[dport][1]) and self.graph.connect(src.id, dst.id, dport, sport):
+                    return True
+        return False
 
     def free_pos_right_of(self, node) -> QPointF:
         """Place it one slot to the right of node; if a node is already there, move down so they do not overlap."""
@@ -566,6 +645,21 @@ class GraphCanvas(QGraphicsView):
             self.paste()
         elif e.key() == Qt.Key.Key_Space and e.modifiers() == Qt.KeyboardModifier.ControlModifier:
             self.quick_add_requested.emit(self.mapToScene(self.viewport().rect().center()), True)
+        elif e.key() == Qt.Key.Key_C and e.modifiers() == Qt.KeyboardModifier.NoModifier:
+            self.chain_selected()
+        elif e.key() == Qt.Key.Key_C and e.modifiers() == Qt.KeyboardModifier.ShiftModifier:
+            self.star_selected()
+        elif e.key() == Qt.Key.Key_U and e.modifiers() == Qt.KeyboardModifier.NoModifier:
+            self.unlink_selected()
+        elif e.modifiers() == Qt.KeyboardModifier.AltModifier and e.key() in (Qt.Key.Key_T, Qt.Key.Key_L, Qt.Key.Key_H, Qt.Key.Key_V):
+            {Qt.Key.Key_T: lambda: self.align_selected("top"), Qt.Key.Key_L: lambda: self.align_selected("left"),
+             Qt.Key.Key_H: lambda: self.distribute_selected("h"), Qt.Key.Key_V: lambda: self.distribute_selected("v")}[e.key()]()
+        elif e.key() == Qt.Key.Key_S and e.modifiers() == Qt.KeyboardModifier.NoModifier:
+            # Like SolidWorks' S key: the search opens at the mouse; a node selected beforehand gets the new node connected after it
+            at = self.viewport().mapFromGlobal(QCursor.pos())
+            if not self.viewport().rect().contains(at):
+                at = self.viewport().rect().center()
+            self.quick_add_requested.emit(self.mapToScene(at), True)
         else:
             super().keyPressEvent(e)
 
@@ -598,6 +692,15 @@ class GraphCanvas(QGraphicsView):
             bar.setValue(bar.value() - dy)
         e.accept()
 
+    def _sync_selection_order(self):
+        """Keep the click order of the selected nodes: nodes that stay selected keep their place, newly selected ones come after them
+        (several at once, for example a rubber band, go left to right then top to bottom)."""
+        picked = {i.node.id: i for i in self._scene.selectedItems() if isinstance(i, NodeItem)}
+        fresh = sorted((nid for nid in picked if nid not in self._sel_order), key=lambda nid: (picked[nid].node.pos[0], picked[nid].node.pos[1]))
+        self._sel_order = [nid for nid in self._sel_order if nid in picked] + fresh
+        self.selection_changed.emit(list(self._sel_order))
+
     def _on_selection(self):
         nodes = [i for i in self._scene.selectedItems() if isinstance(i, NodeItem)]
+        self._sync_selection_order()
         self.node_selected.emit(nodes[0].node if nodes else None)

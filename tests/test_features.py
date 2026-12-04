@@ -363,6 +363,30 @@ class UiFeatureTest(unittest.TestCase):
         self.select("lonely")                                # nothing connected
         self.assertIn("還沒連線", self.win.preview.caption)
 
+    def test_preview_follows_an_output_that_appears_after_the_node_was_failing(self):
+        """A node whose pack is missing shows only its input; once the pack is installed the preview must switch to the new output
+        (it used to stay on the input, so the output looked missing and the compare button did nothing)."""
+        import types
+        from unittest import mock
+        g = Graph()
+        g.add_node("file", "s", {"path": write_png(os.path.join(TMP, "ocr_in.png"), 90)}, (0, 0))
+        g.add_node("ocr", "o", pos=(250, 0))
+        g.connect("s", "o")
+        self.win.set_graph(g)
+        self.select("o")
+        with mock.patch.dict(sys.modules, {"rapidocr_onnxruntime": None}):    # None makes the import fail, like a missing pack
+            self.run_once()
+        labels = [self.win.view_combo.itemText(i) for i in range(self.win.view_combo.count())]
+        self.assertEqual(labels, ["輸入：影像"])
+        self.assertIn("擴充中心", self.win.preview.caption)                      # the reason is shown, not hidden
+        fake = types.SimpleNamespace(RapidOCR=lambda: (lambda img: ([([[1, 1], [20, 1], [20, 9], [1, 9]], "hi", 0.9)], None)))
+        with mock.patch.dict(sys.modules, {"rapidocr_onnxruntime": fake}):
+            self.run_once()
+        self.assertEqual(self.win.view_combo.currentText(), "輸出：標註影像")
+        self.assertNotIn("擴充中心", self.win.preview.caption)
+        self.win.btn_compare.setChecked(True)
+        self.assertIn("左：輸入", self.win.preview.caption)
+
     def test_key_b_toggles_bypass_and_survives_undo(self):
         from PyQt6.QtCore import Qt
         from PyQt6.QtTest import QTest
@@ -483,24 +507,21 @@ class UiFeatureTest(unittest.TestCase):
         self.assertEqual(len(w.trend.ms), 0)
         w.trend.repaint()                                       # Drawing must not raise an exception
 
-    def test_edge_does_not_pass_behind_other_nodes(self):
-        """When a source connects directly to the rightmost node, the edge must go around the nodes in between, otherwise it looks as if it comes out of a middle node."""
+    def test_every_wire_is_one_plain_curve_from_port_to_port(self):
+        """Wires are plain curves (no routing around nodes, no merging): one start point and three control points, ending on the input port."""
         from seelab.core.templates import yolo_zone
-        from seelab.ui.canvas import EdgeItem, NodeItem
+        from seelab.ui.canvas import EdgeItem
         w = self.win
         w.set_graph(yolo_zone())
         w.canvas.rebuild()
-        sc = w.canvas._scene
-        edges = [i for i in sc.items() if isinstance(i, EdgeItem)]
-        long_edge = next(e for e in edges if e.src.node.id == "src" and e.dst.node.id == "zone")
-        det = w.canvas._items["det"].sceneBoundingRect()
-        pts = [long_edge.path().pointAtPercent(i / 60) for i in range(61)]
-        self.assertFalse(any(det.contains(p) for p in pts), "線穿過了中間的節點")
-        short_edge = next(e for e in edges if e.src.node.id == "det")
-        self.assertEqual(short_edge.path().elementCount(), 4)            # An edge that is not blocked is still a single Bezier segment (1 start point + 3 control points)
-        # Drag the middle node away, the blocker is gone and the long edge becomes a single segment again
-        w.canvas._items["det"].setPos(260, 400)
-        self.assertEqual(long_edge.path().elementCount(), 4)
+        edges = [i for i in w.canvas._scene.items() if isinstance(i, EdgeItem)]
+        self.assertTrue(edges)
+        for e in edges:
+            self.assertEqual(e.path().elementCount(), 4)
+            self.assertAlmostEqual(e.path().currentPosition().x(), e.dst.in_ports[e.dport].center().x(), delta=0.5)
+        w.canvas._items["det"].setPos(260, 400)                          # moving a node redraws its wires
+        moved = next(e for e in edges if e.src.node.id == "det")
+        self.assertAlmostEqual(moved.path().pointAtPercent(0).y(), moved.src.out_ports[moved.sport].center().y(), delta=0.5)
 
     def test_slow_node_label_turns_red(self):
         from seelab.ui import theme

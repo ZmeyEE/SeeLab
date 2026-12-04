@@ -117,7 +117,7 @@ def main(argv: list[str]) -> int:
     win.show()
     win.autosave_hint()
     if bad_modules:
-        win.statusBar().showMessage(f"{bad_modules} 個自訂模塊載入失敗，到「擴充中心 → 自訂模塊」看原因", 10000)
+        win.statusBar().showMessage(f"{bad_modules} 個自訂模組載入失敗，到「擴充中心 → 自訂模組」看原因", 10000)
     win.auto_step()                      # An image or project source runs one frame first so there is something to see right away; camera sources are not started automatically
     return app.exec()
 

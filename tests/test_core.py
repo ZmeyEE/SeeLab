@@ -426,7 +426,7 @@ class FunctionalTest(unittest.TestCase):
     def test_template_without_template_gives_clear_error(self):
         g = build(("s", "file", {"path": SCENE}), ("t", "template", {}), edges=[("s", "t", 0)])
         g.run()
-        self.assertIn("尚無模板", g.nodes["t"].error)
+        self.assertIn("尚無樣板", g.nodes["t"].error)
 
     def test_boxes_pipeline_filter_crop_count(self):
         g = build(("s", "file", {"path": SCENE}), ("t", "threshold", {"method": "binary_inv", "thresh": 120}),

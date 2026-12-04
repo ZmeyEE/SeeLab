@@ -12,6 +12,7 @@ import tempfile
 import unittest
 
 import cv2
+from PyQt6.QtWidgets import QPushButton
 import numpy as np
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -83,7 +84,7 @@ class TranslationTableTest(unittest.TestCase):
             self.assertEqual(bootstrap.resolve_language(), "zh")
             os.environ.pop("SEELAB_LANG")
             appdata.set("lang", "")
-            self.assertIn(bootstrap.resolve_language(), ("zh", "en"))   # falls back to the system language
+            self.assertEqual(bootstrap.resolve_language(), "en")        # nothing chosen yet: English
         finally:
             appdata.set("lang", old_set)
             if old_env is not None:
@@ -231,6 +232,18 @@ class EnglishModeTest(UiBase):
         bad = [(k, t) for k, t in all_visible_text(self.win) if has_ui_chinese(t) and t not in ALLOWED_CJK]
         self.assertEqual(bad, [])
 
+    def test_extension_center_buttons_are_not_clipped_in_english(self):
+        """The Remove / Website buttons were cut off ("Remove" shown as "Remove" with its edges missing) because the column ignored the buttons' width."""
+        self.win.tabs.setCurrentIndex(1)
+        self.app.processEvents()
+        clipped = []
+        for table in self.win.center_plugins.tables.values():
+            for r in range(table.rowCount()):
+                for b in table.cellWidget(r, 5).findChildren(QPushButton):
+                    if b.width() < b.sizeHint().width():
+                        clipped.append((b.text(), b.width(), b.sizeHint().width()))
+        self.assertEqual(clipped, [])
+
     def test_node_titles_and_search_in_english(self):
         from seelab.core.catalog import search
         self.assertEqual(node_mod.title_of(NODE_TYPES["canny"]), "Canny edge detector")
@@ -270,6 +283,22 @@ class EnglishModeTest(UiBase):
 
 class SwitchLanguageTest(UiBase):
     LANG = "zh"
+
+    def test_switch_with_floating_closed_and_tabbed_panels_keeps_the_layout(self):
+        from seelab.ui import main_window
+        w = self.win
+        w.docks["canvas"].setFloating(True)
+        w.docks["trend"].close()
+        w.editor.tabifyDockWidget(w.docks["params"], w.docks["toolbox"])
+        self.app.processEvents()
+        w.switch_language("en")
+        self.app.processEvents()
+        new = main_window._KEEP[-1]
+        self.assertIsNot(new, w)
+        self.assertTrue(new.docks["canvas"].isFloating())
+        self.assertTrue(new.docks["trend"].isHidden())
+        self.assertIn("1", new.btn_panels.text())                        # one panel is still counted as closed
+        self.assertTrue(all(d.isHidden() for d in w.docks.values()))      # the old window's panels are gone, no orphan windows
 
     def test_switch_keeps_flow_history_selection_and_persists(self):
         from seelab.ui import main_window

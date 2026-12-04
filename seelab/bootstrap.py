@@ -5,7 +5,6 @@
     3. Load the custom nodes the user put in data/plugins/modules (failures are only recorded and never stop start-up)
 Returns the number of custom module files that failed to load so the UI can tell the user.
 """
-import locale
 import os
 
 from .core import appdata, i18n
@@ -13,25 +12,12 @@ from .core import node as node_mod
 from .plugins import modules
 
 
-def system_language() -> str:
-    """Pick the default from the operating-system UI language: Chinese systems get Chinese, everything else English."""
-    try:
-        if os.name == "nt":
-            import ctypes
-            lid = ctypes.windll.kernel32.GetUserDefaultUILanguage()
-            return "zh" if (lid & 0x3FF) == 0x04 else "en"          # 0x04 = LANG_CHINESE (both Simplified and Traditional)
-        loc = (locale.getlocale()[0] or os.environ.get("LANG", "")).lower()
-        return "zh" if loc.startswith("zh") else "en"
-    except Exception:  # noqa: BLE001  if detection fails, use English (the international default)
-        return "en"
-
-
 def resolve_language() -> str:
-    """Priority: environment variable SEELAB_LANG > the lang setting > the system language."""
+    """Priority: environment variable SEELAB_LANG > the lang setting > English (the default; the language buttons in the window switch to Chinese and remember it)."""
     for v in (os.environ.get("SEELAB_LANG"), appdata.get("lang")):
         if v in i18n.SUPPORTED:
             return v
-    return system_language()
+    return "en"
 
 
 def init() -> int:

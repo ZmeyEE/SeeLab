@@ -87,7 +87,7 @@ class PluginCenter(QWidget):
         for title, kind in KIND_TABS:
             self.tables[kind] = self._make_table(kind)
             self.inner.addTab(self.tables[kind], T(title))
-        self.inner.addTab(self._make_custom_tab(), T("自訂模塊"))
+        self.inner.addTab(self._make_custom_tab(), T("自訂模組"))
 
         # ----- Bottom: progress and log -----
         self.bar = QProgressBar()
@@ -131,7 +131,8 @@ class PluginCenter(QWidget):
         h.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         for c in (2, 3, 4):
             h.setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
-        h.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        h.setSectionResizeMode(5, QHeaderView.ResizeMode.Fixed)     # ResizeToContents ignores cell widgets, so the width is set from the buttons below
+        btn_w = 0
         for r, it in enumerate(items):
             for c, text in enumerate((T(it.title), T(it.desc), T(it.size), T(it.license))):
                 cell = QTableWidgetItem(text)
@@ -149,8 +150,10 @@ class PluginCenter(QWidget):
             for b in (inst, rem, web):
                 hl.addWidget(b)
             t.setCellWidget(r, 5, box)
+            btn_w = max(btn_w, box.sizeHint().width())               # English labels ("Remove", "Website") are wider than the Chinese ones
             t.setRowHeight(r, 56)
             self.buttons[it.id] = (inst, rem, r, kind)
+        t.setColumnWidth(5, btn_w + 12)
         return t
 
     def refresh(self):
@@ -249,18 +252,18 @@ class PluginCenter(QWidget):
     # ---------- Custom modules ----------
     def _make_custom_tab(self) -> QWidget:
         w = QWidget()
-        info = QLabel(T("兩種加新技術的方式：① 寫一個 .py（進階，按「新增模塊」會產生範本）；② 不寫程式：在流程畫布選幾個節點 → 右鍵「存成自訂模塊…」，之後從模塊庫的「自訂模塊」一次插入整段。"))
+        info = QLabel(T("兩種加新技術的方式：① 寫一個 .py（進階，按「新增模組」會產生範本）；② 不寫程式：在流程畫布選幾個節點 → 右鍵「存成自訂模組…」，之後從模組庫的「自訂模組」一次插入整段。"))
         info.setWordWrap(True)
         self.mod_list = QListWidget()
         self.frag_list = QListWidget()
-        b_new, b_reload, b_folder, b_edit, b_del = (QPushButton(t) for t in (T("新增模塊…"), T("重新載入"), T("開啟資料夾"), T("用編輯器開啟"), T("刪除")))
+        b_new, b_reload, b_folder, b_edit, b_del = (QPushButton(t) for t in (T("新增模組…"), T("重新載入"), T("開啟資料夾"), T("用編輯器開啟"), T("刪除")))
         b_new.clicked.connect(self.new_module)
         b_reload.clicked.connect(self.reload_modules)
         b_folder.clicked.connect(lambda: self._open_path(modules.modules_dir()))
         b_edit.clicked.connect(self.edit_module)
         b_del.clicked.connect(self.delete_module)
         left = QVBoxLayout()
-        left.addWidget(QLabel(T("程式模塊（.py）")))
+        left.addWidget(QLabel(T("程式模組（.py）")))
         left.addWidget(self.mod_list, 1)
         row = QHBoxLayout()
         for b in (b_new, b_edit, b_reload, b_folder, b_del):
@@ -271,7 +274,7 @@ class PluginCenter(QWidget):
         fb_del.clicked.connect(self.delete_fragment)
         fb_rename.clicked.connect(self.rename_fragment)
         right = QVBoxLayout()
-        right.addWidget(QLabel(T("流程片段（存成自訂模塊）")))
+        right.addWidget(QLabel(T("流程片段（存成自訂模組）")))
         right.addWidget(self.frag_list, 1)
         r2 = QHBoxLayout()
         for b in (fb_rename, fb_folder, fb_del):
@@ -308,10 +311,10 @@ class PluginCenter(QWidget):
             self.frag_list.addItem(it)
 
     def new_module(self):
-        title, ok = QInputDialog.getText(self, T("新增自訂模塊"), T("模塊中文名稱（例如：我的濾鏡）："))
+        title, ok = QInputDialog.getText(self, T("新增自訂模組"), T("模組中文名稱（例如：我的濾鏡）："))
         if not ok or not title.strip():
             return
-        title_en, ok = QInputDialog.getText(self, T("新增自訂模塊"), T("English name（習慣英文搜尋的人用，可留空）："))
+        title_en, ok = QInputDialog.getText(self, T("新增自訂模組"), T("English name（習慣英文搜尋的人用，可留空）："))
         if not ok:
             return
         path = modules.new_module_file(title.strip(), title_en.strip())
@@ -348,7 +351,7 @@ class PluginCenter(QWidget):
 
     def delete_fragment(self):
         f = self._selected_fragment()
-        if f and QMessageBox.question(self, T("刪除"), T("要刪除這個自訂模塊嗎？")) == QMessageBox.StandardButton.Yes:
+        if f and QMessageBox.question(self, T("刪除"), T("要刪除這個自訂模組嗎？")) == QMessageBox.StandardButton.Yes:
             modules.delete_fragment(f)
             self.refresh_custom()
             self.changed.emit()

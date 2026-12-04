@@ -1,7 +1,8 @@
 """Main window: connects the toolbox, preview, parameter panel, canvas, runner thread, menus and status bar.
 
-Layout (all three columns have draggable splitters):
-    left: toolbox (search)   middle: top = live preview, bottom = node canvas   right: node parameters
+Layout (every area is a dock: drag its title bar to move it anywhere, stack it as a tab, or float it into its own window):
+    default: left = toolbox (search)   middle: top = live preview, bottom = node canvas   right: node parameters over the trend
+    The arrangement is saved when the window closes and restored next time (View -> Panels -> Reset layout brings back the default).
     The canvas and preview are the main work area, so the middle column gets the most space; the toolbox and parameters take narrow columns.
     Status bar: on the left the pixel value under the cursor (read numbers directly when tuning HSV ranges); on the right FPS, total time and failing nodes.
 
@@ -29,10 +30,11 @@ import os
 
 import cv2
 import numpy as np
-from PyQt6.QtCore import QPointF, QSize, Qt, QTimer
+from PyQt6 import sip
+from PyQt6.QtCore import QByteArray, QPointF, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence
-from PyQt6.QtWidgets import (QComboBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel, QMainWindow, QMessageBox,
-                             QPushButton, QScrollArea, QSpinBox, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+                             QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import appdata
 from ..core.export import boxes_csv, node_results
@@ -53,6 +55,7 @@ from .canvas import GraphCanvas
 from .history import History
 from .plugin_center import PluginCenter
 from .quickadd import FRAG_PREFIX, QuickAddPopup
+from .selection_bar import SelectionBar
 from .preview import PreviewView
 from .property_panel import PropertyPanel
 from .toolbox import Toolbox
@@ -69,17 +72,17 @@ LANG_NAMES = {"zh": "中文", "en": "English"}      # A language name is always 
 _KEEP: list = []                                # Someone must hold a reference to the new window when switching language, otherwise it is garbage collected
 HELP_TEXT = """流程畫布
   Ctrl+L / 整理按鈕         一鍵整理：自動排版（由左到右、減少交叉）；選兩個以上節點就只整理它們
-  按兩下模塊庫的節點        新增節點；若畫布上選著一個節點，會自動接在它後面
-  雙擊畫布空白處            快速新增：輸入中文或 English 搜尋，Enter 新增（Ctrl+Space 也可以）
+  按兩下模組庫的節點        新增節點；若畫布上選著一個節點，會自動接在它後面
+  雙擊畫布空白處            快速新增：輸入中文或 English 搜尋，Enter 新增（按 S 或 Ctrl+Space 也可以）
   從輸出埠拖到輸入埠        連線（顏色代表資料型別，型別不合不會接上）
   左鍵在空白處拖曳          框選多個節點；Ctrl+A 全選
   中鍵按住拖曳              平移畫布
   Ctrl+滾輪                 以游標為中心縮放；滾輪上下捲動、Shift+滾輪左右捲動；Ctrl+0 縮放到全部可見
   右鍵                      節點、連線、空白處各有選單
-  Delete                    刪除選中的節點或連線
+  Delete                    刪除選取的節點或連線
   Ctrl+C / Ctrl+V           複製、貼上節點（含彼此的連線，可貼到別的視窗）；Ctrl+D 就地複製
   Ctrl+Z / Ctrl+Y           復原／取消復原
-  右鍵 → 存成自訂模塊       把選中的一組節點存起來，之後從模塊庫整段插入
+  右鍵 → 存成自訂模組       把選取的一組節點存起來，之後從模組庫整段插入
 
 預覽
   滾輪                      以游標為中心縮放；雙擊回到填滿
@@ -93,12 +96,21 @@ HELP_TEXT = """流程畫布
   凍結畫面                  來源不再讀新畫面，沿用上一張；在同一張圖（或影片的某一幀）上調參用
 
 節點
-  B                         停用／啟用選中的節點（停用＝略過，影像原樣傳給下游）
+  B                         停用／啟用選取的節點（停用＝略過，影像原樣傳給下游）
   節點耗時標紅              這個節點占了整張影格一半以上的時間，是瓶頸
 
+節點多選（Ctrl+點選，或拖曳框選；選兩個以上畫布左邊會浮出同樣功能的快速操作列）
+  C                         串接：依選取的先後順序一個接一個
+  Shift+C                   星形連接：第一個選取的節點接到其他所有選取的節點
+  U                         斷開選取節點之間的連線
+  Ctrl+L / Ctrl+Shift+L     整理選取的節點 / 整理全部
+  Alt+T / Alt+L             對齊上緣 / 對齊左緣
+  Alt+H / Alt+V             水平等距 / 垂直等距
+
 其他
-  拖放檔案到視窗            圖片或影片→設為檔案來源；模型檔→填進選中節點的模型參數；.seelab.json→開啟專案
+  拖放檔案到視窗            圖片或影片→設為檔案來源；模型檔→填進選取節點的模型參數；.seelab.json→開啟專案
   前後對照                  預覽左邊放這個節點的輸入、右邊放輸出
+  拖曳面板標題列            模組庫、預覽、流程、參數、趨勢都能移動、疊成分頁或拉成獨立視窗（檢視 → 面板 可重設）
 """
 
 
@@ -127,18 +139,14 @@ def side_by_side(left: np.ndarray, right: np.ndarray, gap: int = 6) -> np.ndarra
     return np.hstack([l, np.full((h, gap, 3), 255, np.uint8), r])
 
 
-def _boxed(title, widget, scroll=False):
-    g = QGroupBox(title)
-    lay = QVBoxLayout(g)
-    if scroll:
-        sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(widget)
-        sa.setFrameShape(QScrollArea.Shape.NoFrame)
-        sa.viewport().setAutoFillBackground(False)     # let the card's color show through instead of the window color
-        widget.setAutoFillBackground(False)
-        sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)   # Wrap long labels instead of showing a horizontal scroll bar
-        widget = sa
-    lay.addWidget(widget)
-    return g
+def _scrolled(widget):
+    """Put a tall panel in a scroll area (no horizontal bar: long labels wrap instead) whose background shows the card color."""
+    sa = QScrollArea(); sa.setWidgetResizable(True); sa.setWidget(widget)
+    sa.setFrameShape(QScrollArea.Shape.NoFrame)
+    sa.viewport().setAutoFillBackground(False)
+    widget.setAutoFillBackground(False)
+    sa.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+    return sa
 
 
 class MainWindow(QMainWindow):
@@ -184,7 +192,7 @@ class MainWindow(QMainWindow):
         self.btn_freeze.toggled.connect(self._on_freeze_toggled)
         self.btn_arrange = QPushButton(T("整理（Ctrl+L）"))
         self.btn_arrange.setToolTip(T("自動排版：資料由左流向右、減少連線交叉；選了兩個以上節點就只整理它們（Ctrl+L）"))
-        self.btn_arrange.clicked.connect(self.arrange)
+        self.btn_arrange.clicked.connect(lambda: self.arrange())          # not connected directly: clicked() passes a bool that would be taken for arrange(only)
         self.btn_sample = QPushButton(T("取樣（框選目標）"))
         self.btn_sample.setCheckable(True)
         self.btn_sample.setEnabled(False)
@@ -217,6 +225,9 @@ class MainWindow(QMainWindow):
         bar.addWidget(lbl_fps)
         bar.addWidget(self.spin_fps)
         bar.addStretch()
+        self.btn_panels = QPushButton()                                       # always visible: bring back a closed panel without hunting through menus
+        self.btn_panels.setToolTip(T("顯示或關閉各個面板；關掉的面板在這裡單獨找回"))
+        bar.addWidget(self.btn_panels)
 
         # ----- Left: toolbox | middle: preview + canvas | right: parameters -----
         self.toolbox = Toolbox()
@@ -251,41 +262,61 @@ class MainWindow(QMainWindow):
         self.canvas.graph_edited.connect(self._on_graph_edited)
         self.canvas.nodes_moved.connect(self._commit_soon)
 
-        center = QSplitter(Qt.Orientation.Vertical)
-        center.addWidget(_boxed(T("即時預覽（滾輪縮放、拖曳平移、雙擊還原）"), preview_box))
-        center.addWidget(_boxed(T("流程（Delete 刪除，Ctrl+D 複製，Ctrl+滾輪縮放，F 全部可見）"), self.canvas))
-        center.setSizes([470, 430])                    # the canvas needs room too: bigger text makes its nodes bigger
-        center.setStretchFactor(0, 1)
-        center.setStretchFactor(1, 1)
-        self.splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.splitter.addWidget(_boxed(T("模塊庫（搜尋、按兩下新增）"), self.toolbox))
-        self.splitter.addWidget(center)
         self.trend = TrendView()
-        right = QSplitter(Qt.Orientation.Vertical)
-        right.addWidget(_boxed(T("節點參數"), self.panel, scroll=True))
-        right.addWidget(_boxed(T("趨勢（最近 150 張：耗時、數量）"), self.trend))
-        right.setSizes([620, 200])
-        right.setStretchFactor(0, 1)
-        right.setHandleWidth(8)
-        self.splitter.addWidget(right)
-        self.splitter.setSizes([270, 860, 310])
-        self.splitter.setStretchFactor(1, 1)
-        self.splitter.setChildrenCollapsible(False)
-        self.splitter.setHandleWidth(8)
-        center.setHandleWidth(8)
+        # Every area is a dock: drag its title bar to move it next to another area, tab it, or pull it out into its own window (second monitor)
+        self.editor = QMainWindow()
+        self.editor.setWindowFlags(Qt.WindowType.Widget)          # a child of the "flow editor" tab, not a separate window
+        self.editor.setDockNestingEnabled(True)
+        # Tabs and nesting on, and dragging a tab group's title moves the whole group: panels can be bound together and carried as one
+        self.editor.setDockOptions(QMainWindow.DockOption.AnimatedDocks | QMainWindow.DockOption.AllowNestedDocks
+                                   | QMainWindow.DockOption.AllowTabbedDocks | QMainWindow.DockOption.GroupedDragging)
+        # QMainWindow insists on a central widget. It stays hidden (so the docks get the whole area) and shows up only when every panel is closed,
+        # with a button to bring the layout back: without it a window of closed panels is just a blank screen.
+        self.empty_hint = QWidget()
+        eh = QVBoxLayout(self.empty_hint)
+        eh.addStretch()
+        eh_label = QLabel(T("所有面板都關閉了。按下面的按鈕找回，或從「檢視 → 面板」一個一個打開。"))
+        eh_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        eh_label.setWordWrap(True)
+        eh_btn = QPushButton(T("重設版面"))
+        eh_btn.clicked.connect(self.reset_layout)
+        eh.addWidget(eh_label)
+        eh.addWidget(eh_btn, 0, Qt.AlignmentFlag.AlignCenter)
+        eh.addStretch()
+        self.editor.setCentralWidget(self.empty_hint)
+        self.empty_hint.hide()
+        self.docks = {
+            "toolbox": self._make_dock("toolbox", T("模組庫"), self.toolbox, T("模組庫（搜尋、按兩下新增）")),
+            "preview": self._make_dock("preview", T("即時預覽（滾輪縮放、拖曳平移、雙擊還原）"), preview_box),
+            "canvas": self._make_dock("canvas", T("流程（Delete 刪除，Ctrl+D 複製，Ctrl+滾輪縮放，F 全部可見）"), self.canvas),
+            "params": self._make_dock("params", T("節點參數"), _scrolled(self.panel)),
+            "trend": self._make_dock("trend", T("趨勢（最近 150 張：耗時、數量）"), self.trend),
+        }
+        if not self._restore_dock_state():
+            self.reset_layout()
+        for dock in self.docks.values():
+            dock.visibilityChanged.connect(lambda _v: self._update_empty_hint())
+        self._build_panels_button()
+        self._update_empty_hint()
 
         root = QWidget()
         lay = QVBoxLayout(root)
         lay.addLayout(bar)
-        lay.addWidget(self.splitter, 1)
+        lay.addWidget(self.editor, 1)
         self.center_plugins = PluginCenter()
         self.center_plugins.changed.connect(self._on_plugins_changed)
         self.tabs = QTabWidget()                       # Tabs at the very top of the window: Flow editor | Extension Center
         self.tabs.addTab(root, T("流程編輯"))
-        self.tabs.addTab(self.center_plugins, T("擴充中心（功能包・模型・自訂模塊）"))
+        self.tabs.addTab(self.center_plugins, T("擴充中心（功能包・模型・自訂模組）"))
         self.setCentralWidget(self.tabs)
         self._add_language_switch()
         self.canvas.quick_add_requested.connect(self._quick_add)
+        self.canvas.notice.connect(lambda m: self.statusBar().showMessage(m, 5000))
+        self.selection_bar = SelectionBar(self.canvas, [
+            (T("整理選取"), "Ctrl+L", T("只整理選取的節點（自動排版）"), 2, lambda: self.arrange(True)),
+            (T("整理全部"), "Ctrl+Shift+L", T("整理整張流程（自動排版）"), 1, lambda: self.arrange(False)),
+            (T("存成自訂模組"), "Ctrl+Shift+M", T("把選取的節點存成可重複使用的自訂模組"), 1, self.save_selection_as_module),
+        ])
         self.canvas.save_module_requested.connect(self.save_selection_as_module)
         self.canvas.fragment_drop_requested.connect(self.insert_module)
 
@@ -310,6 +341,102 @@ class MainWindow(QMainWindow):
         self._update_buttons()
         QTimer.singleShot(0, self.canvas.fit_all)     # Zoom after the window layout is done, so the canvas size is measured correctly
 
+    # ---------- Dock areas (drag to rearrange, float, close and reopen from View -> Panels) ----------
+    def _make_dock(self, name: str, title: str, widget, tip: str = "") -> QDockWidget:
+        d = QDockWidget(title, self.editor)
+        d.setToolTip(tip or title)                     # a narrow dock cuts a long title short; the tooltip keeps the full text
+        d.setObjectName(name)                          # saveState() needs a stable name per dock
+        d.setWidget(widget)
+        d.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable
+                      | QDockWidget.DockWidgetFeature.DockWidgetClosable)
+        d.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        d.topLevelChanged.connect(lambda floating, dock=d: self._on_dock_floating(dock, floating))
+        return d
+
+    def _build_panels_button(self):
+        """The "Panels" button: a menu with one checkable entry per panel plus "Reset layout". It turns into the accent color and counts
+        the closed panels as soon as one is closed, so a panel closed by accident is easy to notice and to bring back on its own."""
+        menu = QMenu(self.btn_panels)
+        for dock in self.docks.values():
+            menu.addAction(dock.toggleViewAction())
+        menu.addSeparator()
+        menu.addAction(T("重設版面"), self.reset_layout)
+        self.btn_panels.setMenu(menu)
+        self._update_panels_button()
+
+    def _update_panels_button(self):
+        closed = sum(1 for d in self.docks.values() if d.isHidden())
+        self.btn_panels.setText(T("＋ 面板（{0} 個已關閉）", closed) if closed else T("面板"))
+        self.btn_panels.setObjectName("primary" if closed else "")
+        self.btn_panels.style().unpolish(self.btn_panels)
+        self.btn_panels.style().polish(self.btn_panels)
+
+    def _update_empty_hint(self):
+        """Show the "all panels closed" page only when every panel is closed (isHidden is False for a panel that is merely on a tab that is not showing)."""
+        self.empty_hint.setVisible(all(d.isHidden() for d in self.docks.values()))
+        self._update_panels_button()
+
+    def _on_dock_floating(self, dock: QDockWidget, floating: bool):
+        if floating:
+            self._after_mouse_release(lambda: self._as_normal_window(dock))
+
+    def _after_mouse_release(self, fn):
+        """Run fn once the left mouse button is up: a panel that has just been pulled out is still being dragged, and changing its window then would drop the drag."""
+        if sip.isdeleted(self):                                   # the window was replaced meanwhile (language switch): nothing to do
+            return
+        if QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton:
+            QTimer.singleShot(80, lambda: self._after_mouse_release(fn))
+        else:
+            fn()
+
+    @staticmethod
+    def _as_normal_window(dock: QDockWidget):
+        """A floating panel is a Windows "tool window" by default: no maximize button, so Windows does not maximize it when it is dragged to the top edge
+        (and does not snap it to the sides either). Making it a normal window with minimize / maximize gives the usual window behaviour.
+        Docking it again still works: drag its title bar back over the main window."""
+        if sip.isdeleted(dock):
+            return
+        flags = dock.windowFlags()
+        if not dock.isFloating() or (flags & Qt.WindowType.WindowType_Mask) != Qt.WindowType.Tool:      # Tool is made of several bits, so compare the whole type
+            return
+        geo = dock.geometry()
+        dock.setWindowFlags((flags & ~Qt.WindowType.WindowType_Mask) | Qt.WindowType.Window | Qt.WindowType.WindowMinimizeButtonHint
+                            | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowCloseButtonHint)
+        dock.setGeometry(geo)
+        dock.show()
+
+    def reset_layout(self):
+        """Default arrangement: toolbox | (preview over canvas) | (parameters over trend). Also the "reset layout" menu item."""
+        e, d = self.editor, self.docks
+        for dock in d.values():
+            dock.setFloating(False)
+            e.removeDockWidget(dock)
+        e.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, d["toolbox"])
+        e.splitDockWidget(d["toolbox"], d["preview"], Qt.Orientation.Horizontal)
+        e.splitDockWidget(d["preview"], d["params"], Qt.Orientation.Horizontal)
+        e.splitDockWidget(d["preview"], d["canvas"], Qt.Orientation.Vertical)
+        e.splitDockWidget(d["params"], d["trend"], Qt.Orientation.Vertical)
+        for dock in d.values():
+            dock.show()
+        e.resizeDocks([d["toolbox"], d["preview"], d["params"]], [270, 860, 310], Qt.Orientation.Horizontal)
+        e.resizeDocks([d["preview"], d["canvas"]], [470, 430], Qt.Orientation.Vertical)   # the canvas needs room too: bigger text makes its nodes bigger
+        e.resizeDocks([d["params"], d["trend"]], [620, 200], Qt.Orientation.Vertical)
+
+    def _restore_dock_state(self, state: str | None = None) -> bool:
+        """Restore the arrangement saved last time (or the one handed over by a language switch). False = nothing usable saved, use the default.
+        A floating panel whose screen is gone (second monitor unplugged) is docked again, otherwise it would be off-screen and unreachable."""
+        raw = appdata.get("dock_state") if state is None else state
+        if not raw or not self.editor.restoreState(QByteArray.fromBase64(raw.encode("ascii"))):
+            return False
+        screens = [sc.availableGeometry() for sc in QGuiApplication.screens()]
+        for dock in self.docks.values():
+            if dock.isFloating() and not any(sc.intersects(dock.frameGeometry()) for sc in screens):
+                dock.setFloating(False)
+        return True
+
+    def _dock_state(self) -> str:
+        return bytes(self.editor.saveState().toBase64()).decode("ascii")
+
     # ---------- Menus ----------
     def _build_menus(self):
         mb = self.menuBar()
@@ -318,6 +445,7 @@ class MainWindow(QMainWindow):
             a = QAction(text, self)
             if shortcut:
                 a.setShortcut(QKeySequence(shortcut))
+                a.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)    # a floating panel is its own window; the shortcut must still work there
             a.triggered.connect(lambda _checked=False: slot())
             menu.addAction(a)
             return a
@@ -333,7 +461,7 @@ class MainWindow(QMainWindow):
         act(m, T("開啟自動存檔…"), self.open_autosave)
         m.addSeparator()
         act(m, T("儲存預覽影像…"), self.save_preview_image, "Ctrl+Shift+P")
-        act(m, T("匯出選中節點的結果（JSON／CSV）…"), self.export_results, "Ctrl+E")
+        act(m, T("匯出選取節點的結果（JSON／CSV）…"), self.export_results, "Ctrl+E")
         act(m, T("匯出流程參數與實驗報告（Markdown／CSV／JSON）…"), self.export_flow_report, "Ctrl+Shift+E")
         m.addSeparator()
         act(m, T("離開"), self.close, "Ctrl+Q")
@@ -344,13 +472,14 @@ class MainWindow(QMainWindow):
         m.addSeparator()
         act(m, T("快速新增節點…（搜尋中文或 English）"), lambda: self.canvas.quick_add_requested.emit(
             self.canvas.mapToScene(self.canvas.viewport().rect().center()), True), "Ctrl+Space")
-        act(m, T("複製選中的節點"), lambda: self.canvas.duplicate_selected(), "Ctrl+D")
+        act(m, T("複製選取的節點"), lambda: self.canvas.duplicate_selected(), "Ctrl+D")
         act(m, T("複製到剪貼簿"), lambda: self.canvas.copy_selected(), "Ctrl+C")
         act(m, T("貼上"), lambda: self.canvas.paste(), "Ctrl+V")
         act(m, T("全部選取"), lambda: self.canvas.select_all(), "Ctrl+A")
         act(m, T("整理流程（自動排版）"), self.arrange, "Ctrl+L")
-        act(m, T("停用／啟用選中的節點"), lambda: self.canvas.toggle_bypass_selected())
-        act(m, T("存成自訂模塊…"), self.save_selection_as_module)
+        act(m, T("整理全部節點"), lambda: self.arrange(False), "Ctrl+Shift+L")
+        act(m, T("停用／啟用選取的節點"), lambda: self.canvas.toggle_bypass_selected())
+        act(m, T("存成自訂模組…"), self.save_selection_as_module, "Ctrl+Shift+M")
 
         m = mb.addMenu(T("範例"))
         for i, (title, tip, _fn) in enumerate(TEMPLATES):
@@ -368,6 +497,11 @@ class MainWindow(QMainWindow):
         m = mb.addMenu(T("檢視"))
         act(m, T("流程縮放到全部可見"), self.canvas.fit_all_strict, "Ctrl+0")
         act(m, T("預覽還原填滿視窗"), self.preview.reset_view)
+        pm = m.addMenu(T("面板（可拖曳分離）"))
+        for dock in self.docks.values():
+            pm.addAction(dock.toggleViewAction())
+        pm.addSeparator()
+        act(pm, T("重設版面"), self.reset_layout)
         m.addSeparator()
         self.lang_actions = {}
         lm = m.addMenu(LANG_MENU)
@@ -448,8 +582,9 @@ class MainWindow(QMainWindow):
         if box.clickedButton() is copy:
             QGuiApplication.clipboard().setText(self.about_text())
 
-    def arrange(self):
-        n = self.canvas.auto_arrange()
+    def arrange(self, only: bool | None = None):
+        """Tidy the flow: only=None arranges the selected nodes when two or more are selected and everything otherwise, True the selected ones, False all."""
+        n = self.canvas.auto_arrange(only)
         self.statusBar().showMessage(T("已整理 {0} 個節點的位置", n) if n else T("已經是整齊的了"), 4000)
 
     def browse_folder(self, delta: int):
@@ -554,12 +689,16 @@ class MainWindow(QMainWindow):
             return
         cands = image_ports(node, res)
         labels = [c[0] for c in cands]
-        if labels != [self.view_combo.itemText(i) for i in range(self.view_combo.count())]:
+        old = [self.view_combo.itemText(i) for i in range(self.view_combo.count())]
+        if labels != old:
             self.view_combo.blockSignals(True)
             keep = self.view_combo.currentText()
             self.view_combo.clear()
             self.view_combo.addItems(labels)
-            if keep in labels:
+            out_prefix = T("輸出：")
+            # An output that was missing (error, missing pack) and has just appeared must be shown, not hidden behind the "input" the user was stuck on
+            appeared = any(l.startswith(out_prefix) for l in labels) and not any(l.startswith(out_prefix) for l in old)
+            if keep in labels and not appeared:
                 self.view_combo.setCurrentText(keep)
             self.view_combo.blockSignals(False)
         if not cands:
@@ -574,6 +713,11 @@ class MainWindow(QMainWindow):
             if before is not None:
                 img, compare = side_by_side(before, img), T("（左：輸入　右：輸出）")
         self.preview.caption = T("{0}：{1}{2}　全部節點 {3:.0f} ms{4}", node_mod.title_of(type(node)), label, compare, total, fps)
+        # The node should have an image output but produced none (it failed): say why instead of silently showing only its input
+        if any(tp == "image" for _n, tp in node.OUTPUTS) and not any(lb.startswith(T("輸出：")) for lb in labels):
+            reason = self._no_image_reason(node, res)
+            if reason:
+                self.preview.caption = T("{0}（目前先顯示輸入影像）", reason)
         self.preview.set_image(img)
 
     def _on_node_selected(self, node):
@@ -582,7 +726,7 @@ class MainWindow(QMainWindow):
         self.panel.show_node(node)
         can_sample = node is not None and node.SAMPLE
         self.btn_sample.setEnabled(can_sample)
-        self.btn_sample.setToolTip(T(node.SAMPLE_HINT) if can_sample else T("選中支援取樣的節點（例如 HSV 色彩篩選、模板匹配、目標追蹤）後可用"))
+        self.btn_sample.setToolTip(T(node.SAMPLE_HINT) if can_sample else T("選取支援取樣的節點（例如 HSV 色彩篩選、樣板比對、目標追蹤）後可用"))
         if not can_sample and self.btn_sample.isChecked():
             self.btn_sample.setChecked(False)
         self._refresh_preview()
@@ -635,16 +779,16 @@ class MainWindow(QMainWindow):
             frag = modules.load_fragment(fname)
             ids = self.canvas.insert_fragment(frag, QPointF(pos) if pos is not None else self.canvas.next_free_pos())
         except (OSError, ValueError, KeyError) as e:
-            QMessageBox.warning(self, T("插入自訂模塊失敗"), f"{type(e).__name__}: {e}")
+            QMessageBox.warning(self, T("插入自訂模組失敗"), f"{type(e).__name__}: {e}")
             return []
-        self.statusBar().showMessage(T("已插入自訂模塊（{0} 個節點）", len(ids)), 4000)
+        self.statusBar().showMessage(T("已插入自訂模組（{0} 個節點）", len(ids)), 4000)
         return ids
 
     def save_selection_as_module(self):
         """Save the selected nodes (with their connections and parameters) as a reusable custom module."""
         ids = self.canvas.selected_ids()
         if not ids:
-            QMessageBox.information(self, T("存成自訂模塊"), T("先在流程畫布選取要存的節點（框選或按住 Ctrl 點選）。"))
+            QMessageBox.information(self, T("存成自訂模組"), T("先在流程畫布選取要存的節點（框選或按住 Ctrl 點選）。"))
             return None
         name = self._ask_module_name()
         if not name:
@@ -652,12 +796,12 @@ class MainWindow(QMainWindow):
         fname = modules.save_fragment(name, self.graph.fragment(ids))
         self.toolbox.refresh()
         self.center_plugins.refresh_custom()
-        self.statusBar().showMessage(T("已存成自訂模塊「{0}」，在模塊庫的「自訂模塊」分類裡", name), 6000)
+        self.statusBar().showMessage(T("已存成自訂模組「{0}」，在模組庫的「自訂模組」分類裡", name), 6000)
         return fname
 
     def _ask_module_name(self) -> str:
         from PyQt6.QtWidgets import QInputDialog
-        text, ok = QInputDialog.getText(self, T("存成自訂模塊"), T("模塊名稱："))
+        text, ok = QInputDialog.getText(self, T("存成自訂模組"), T("模組名稱："))
         return text.strip() if ok else ""
 
     def set_name_mode(self, mode: str):
@@ -747,8 +891,11 @@ class MainWindow(QMainWindow):
         new.btn_freeze.setChecked(self.btn_freeze.isChecked())
         new.tabs.setCurrentIndex(self.tabs.currentIndex())
         new.restoreGeometry(self.saveGeometry())
+        new._restore_dock_state(self._dock_state())
         new._update_title()
         new.show()
+        for dock in self.docks.values():                         # floating panels are windows of their own: take them away with the old window
+            dock.hide()
         if self.selected is not None and self.selected.id in self.graph.nodes:
             new.canvas.select_node(self.selected.id)
         _KEEP.append(new)
@@ -763,6 +910,7 @@ class MainWindow(QMainWindow):
     def _on_plugins_changed(self):
         """After the Extension Center installs, removes or reloads something: redraw the toolbox (the missing-package hints change)."""
         self.toolbox.refresh()
+        self.canvas.rebuild()                 # nodes of a pack that was just installed (or removed) lose (or get) their grey "not installed" cover
 
     def _fill_recent(self):
         self.menu_recent.clear()
@@ -1145,6 +1293,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             e.ignore()
             return
+        appdata.set("dock_state", self._dock_state())          # Next start opens with the same arrangement
         self.stop()
         self.center_plugins.wait_idle()       # If something is still downloading or installing in the background, abort it first (the downloaded part is kept and can resume next time)
         self._remove_autosave()               # Reaching this point means a normal close (saved or discarded), so the autosave is no longer needed

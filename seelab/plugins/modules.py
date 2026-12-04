@@ -39,7 +39,7 @@ class {cls}(Node):
     TYPE = "{type_id}"                  # Unique id used in saved files; must not collide with another node
     TITLE = "{title}"                   # Name shown in the UI
     TITLE_EN = "{title_en}"             # English name (used by people who search in English)
-    CATEGORY = "自訂模塊"                # Keep this value: it is the key of the "Custom modules" category in the toolbox
+    CATEGORY = "自訂模組"                # Keep this value: it is the key of the "Custom modules" category in the toolbox
     KEYWORDS = ("custom",)              # Search synonyms; Chinese or English
     DESC = "One-line description of what this node does"
     PARAMS = (

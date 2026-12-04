@@ -204,7 +204,7 @@ class InvertNode(Node):
 @register
 class WhiteBalanceNode(Node):
     TYPE = "whitebalance"
-    TITLE = "白平衡（灰度世界）"
+    TITLE = "白平衡（灰色世界）"
     CATEGORY = "色彩"
     KEYWORDS = ("white balance", "gray world", "色偏", "色溫")
     DESC = "假設整體平均為灰色，修正整體色偏"

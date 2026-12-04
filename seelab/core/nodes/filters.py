@@ -128,10 +128,10 @@ _KERNELS = {
 @register
 class Filter2DNode(Node):
     TYPE = "filter2d"
-    TITLE = "自訂卷積核"
+    TITLE = "自訂捲積核"
     CATEGORY = "濾波"
-    KEYWORDS = ("filter2D", "convolution", "kernel", "卷積", "浮雕", "emboss")
-    DESC = "用自己的矩陣做卷積；列用分號隔開，數字用空白隔開"
+    KEYWORDS = ("filter2D", "convolution", "kernel", "捲積", "浮雕", "emboss")
+    DESC = "用自己的矩陣做捲積；列用分號隔開，數字用空白隔開"
     PARAMS = (
         Param("preset", "範本", "choice", "sharpen", choices=(*_KERNELS, "custom")),
         Param("custom", "自訂矩陣（範本選 custom 時使用）", "text", "0 1 0; 1 -4 1; 0 1 0"),

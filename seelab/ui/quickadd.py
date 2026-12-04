@@ -50,7 +50,7 @@ class QuickAddPopup(QDialog):
         q = text.lower().split()
         for fname, label in self.fragments.items():
             if all(t in label.lower() for t in q):
-                it = QListWidgetItem(T("{0}　·　自訂模塊", label))
+                it = QListWidgetItem(T("{0}　·　自訂模組", label))
                 it.setData(Qt.ItemDataRole.UserRole, FRAG_PREFIX + fname)
                 self.list.addItem(it)
         if self.list.count():

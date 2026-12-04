@@ -178,7 +178,7 @@ class CanvasInteractionTest(UiBase):
         finally:
             QMenu.exec = orig
         node_menu, blank_menu = seen
-        self.assertTrue(any("刪除" in t for t in node_menu) and any("存成自訂模塊" in t for t in node_menu))
+        self.assertTrue(any("刪除" in t for t in node_menu) and any("存成自訂模組" in t for t in node_menu))
         self.assertTrue(any("新增節點" in t for t in blank_menu) and any("貼上" in t for t in blank_menu))
 
 
@@ -325,6 +325,172 @@ class ShortcutTest(UiBase):
         self.assertFalse(self.win.toolbox.tree.topLevelItem(0).child(0).text(0).isascii())
 
 
+class PanelLayoutTest(UiBase):
+    def test_category_row_toggles_on_a_click_anywhere_not_only_the_arrow(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        tree = self.win.toolbox.tree
+        top = tree.topLevelItem(0)
+        self.assertFalse(top.isExpanded())
+        pt = QPoint(tree.visualItemRect(top).center().x() + 40, tree.visualItemRect(top).center().y())   # on the text, far from the arrow
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=pt)
+        self.assertTrue(top.isExpanded())
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=pt)
+        self.assertFalse(top.isExpanded())
+        arrow = QPoint(5, tree.visualItemRect(top).center().y())                                          # the arrow itself must not toggle twice
+        QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=arrow)
+        self.assertTrue(top.isExpanded())
+
+    def test_s_key_opens_quick_add_like_solidworks(self):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        asked = []
+        self.win._pick_node = lambda pos: asked.append(pos) or None
+        QTest.keyClick(self.cv, Qt.Key.Key_S)
+        self.assertEqual(len(asked), 1)
+
+    def test_every_area_is_a_dock_that_can_float_and_the_layout_survives_a_restart(self):
+        from seelab.ui.main_window import MainWindow
+        self.assertEqual(set(self.win.docks), {"toolbox", "preview", "canvas", "params", "trend"})
+        g = self.win.graph
+        self.win.docks["canvas"].setFloating(True)
+        self.win.close()                                                    # saves the arrangement
+        self.win = MainWindow(g)
+        self.win.ask_to_save = False
+        self.win.show()
+        self.assertTrue(self.win.docks["canvas"].isFloating())
+        self.win.reset_layout()
+        self.assertFalse(any(d.isFloating() for d in self.win.docks.values()))
+        self.assertTrue(all(d.isVisible() for d in self.win.docks.values()))
+        appdata.set("dock_state", "")                                       # do not leak a floating layout into the other tests
+
+
+class MissingPackCoverTest(UiBase):
+    def test_node_without_its_pack_is_greyed_out_and_says_why(self):
+        from PyQt6.QtCore import Qt
+        g = self.win.graph
+        g.add_node("zxing", "z", pos=(900, 0))                       # needs zxingcpp, which is not installed in the test environment
+        self.win.canvas.rebuild()
+        items = self.win.canvas._items
+        self.assertIsNone(items["b"].missing_cover)                  # a plain node has no cover
+        cover = items["z"].missing_cover
+        self.assertIsNotNone(cover)
+        self.assertEqual(cover.acceptedMouseButtons(), Qt.MouseButton.NoButton)   # clicks still reach the node
+        texts = [c.toPlainText() for c in cover.childItems() if hasattr(c, "toPlainText")]
+        self.assertIn("未安裝", texts[0])
+        self.assertIn("擴充中心", texts[0])
+
+
+class PanelWindowTest(UiBase):
+    def test_closing_every_panel_shows_a_way_back(self):
+        w = self.win
+        self.assertFalse(w.empty_hint.isVisible())
+        for d in w.docks.values():
+            d.close()
+        self.app.processEvents()
+        self.assertTrue(w.empty_hint.isVisible())                         # not a blank screen
+        w.reset_layout()
+        self.app.processEvents()
+        self.assertFalse(w.empty_hint.isVisible())
+        self.assertTrue(all(d.isVisible() for d in w.docks.values()))
+
+    def test_floating_panel_is_a_normal_window_that_windows_can_maximize(self):
+        from PyQt6.QtCore import Qt
+        d = self.win.docks["canvas"]
+        d.setFloating(True)
+        self.app.processEvents()
+        self.app.processEvents()
+        flags = d.windowFlags()
+        self.assertTrue(flags & Qt.WindowType.WindowMaximizeButtonHint)     # without it Windows does not maximize the window at the top edge
+        self.assertEqual(flags & Qt.WindowType.WindowType_Mask, Qt.WindowType.Window)       # a normal window, not a tool window
+        self.assertTrue(d.isFloating() and d.isVisible())
+        d.setFloating(False)                                                # docking it again still works
+        self.assertFalse(d.isFloating())
+
+
+class QuickActionTest(UiBase):
+    def setUp(self):
+        super().setUp()
+        for nid, pos in (("x", (0, 300)), ("y", (400, 380)), ("z", (800, 340)), ("w", (1200, 420))):
+            self.win.graph.add_node("blur", nid, pos=pos)
+        self.cv.rebuild()
+
+    def pick(self, *ids):
+        self.cv._scene.clearSelection()
+        for nid in ids:
+            self.cv._items[nid].setSelected(True)
+        self.app.processEvents()
+
+    def edges(self):
+        return {(e[0], e[2]) for e in self.win.graph.edges}
+
+    def test_bar_shows_for_two_or_more_nodes_only(self):
+        bar = self.win.selection_bar
+        self.pick("x")
+        self.assertFalse(bar.isVisible())
+        self.pick("x", "y")
+        self.assertTrue(bar.isVisible())
+        self.assertIn("2", bar.title.text())
+        self.pick("x", "y")
+        from seelab.core.i18n import T
+        enabled = {b.layout().itemAt(0).widget().text(): b.isEnabled() for b, _n in bar.buttons}
+        self.assertTrue(enabled[T("刪除")])
+        self.assertFalse(enabled[T("水平等距")])                       # needs three nodes
+
+    def test_daisy_chain_follows_the_order_of_selection(self):
+        self.pick("z", "x", "y")                                  # clicked in this order, not left to right
+        self.cv.chain_selected()
+        self.assertEqual(self.edges() & {("z", "x"), ("x", "y"), ("x", "z"), ("y", "z"), ("y", "x"), ("z", "y")}, {("z", "x"), ("x", "y")})
+
+    def test_star_feeds_every_other_node_from_the_first_selected(self):
+        self.pick("y", "x", "z", "w")
+        self.cv.star_selected()
+        self.assertTrue({("y", "x"), ("y", "z"), ("y", "w")} <= self.edges())
+
+    def test_unlink_removes_only_wires_between_selected_nodes(self):
+        self.win.graph.connect("x", "y"); self.win.graph.connect("y", "z"); self.cv.rebuild()
+        self.pick("x", "y")
+        self.cv.unlink_selected()
+        self.assertNotIn(("x", "y"), self.edges())
+        self.assertIn(("y", "z"), self.edges())                   # z was not selected
+
+    def test_align_and_distribute(self):
+        g = self.win.graph
+        self.pick("x", "y", "z")
+        self.cv.align_selected("top")
+        self.assertEqual({g.nodes[i].pos[1] for i in "xyz"}, {300})
+        self.pick("x", "y", "z")
+        self.cv.align_selected("left")
+        self.assertEqual({g.nodes[i].pos[0] for i in "xyz"}, {0})
+        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos = (0, 0), (100, 0), (1000, 0)
+        self.cv.rebuild()
+        self.pick("x", "y", "z")
+        self.cv.distribute_selected("h")
+        self.assertEqual([g.nodes[i].pos[0] for i in "xyz"], [0, 500, 1000])
+
+    def test_arrange_selected_versus_all(self):
+        g = self.win.graph
+        before = {i: tuple(n.pos) for i, n in g.nodes.items()}
+        self.pick("x", "y")
+        self.win.arrange(True)
+        moved = {i for i, n in g.nodes.items() if tuple(n.pos) != before[i]}
+        self.assertTrue(moved <= {"x", "y"})                       # nothing else moved
+        self.win.arrange(False)                                    # the whole flow is laid out again without error
+
+    def test_panels_button_counts_closed_panels_and_each_can_come_back_alone(self):
+        w = self.win
+        from seelab.core.i18n import T
+        self.assertEqual(w.btn_panels.text(), T("面板"))
+        w.docks["trend"].close(); w.docks["toolbox"].close()
+        self.app.processEvents()
+        self.assertIn("2", w.btn_panels.text())
+        w.docks["trend"].toggleViewAction().trigger()             # bring back only one
+        self.app.processEvents()
+        self.assertTrue(w.docks["trend"].isVisible())
+        self.assertTrue(w.docks["toolbox"].isHidden())
+        self.assertIn("1", w.btn_panels.text())
+
+
 class PluginCenterTest(UiBase):
     def test_tabs_and_tables_list_every_catalog_item_with_state(self):
         from seelab.plugins import catalog
@@ -380,14 +546,14 @@ class PluginCenterTest(UiBase):
     def test_custom_module_tab_new_reload_and_fragment_list(self):
         from seelab.plugins import modules
         pc = self.win.center_plugins
-        path = modules.new_module_file("測試模塊", "UX Test Module")
+        path = modules.new_module_file("測試模組", "UX Test Module")
         pc.reload_modules()
         self.assertIn("custom_ux_test_module", NODE_TYPES)
         texts = [pc.mod_list.item(i).text() for i in range(pc.mod_list.count())]
-        self.assertTrue(any("測試模塊" in t for t in texts))
+        self.assertTrue(any("測試模組" in t for t in texts))
         self.win.toolbox.refresh()
         cats = [self.win.toolbox.tree.topLevelItem(i).text(0) for i in range(self.win.toolbox.tree.topLevelItemCount())]
-        self.assertTrue(any(c.startswith("自訂模塊（") for c in cats), cats)      # The custom node appears in the "Custom modules" category of the toolbox
+        self.assertTrue(any(c.startswith("自訂模組（") for c in cats), cats)      # The custom node appears in the "Custom modules" category of the toolbox
         os.remove(path)
         pc.reload_modules()
         self.assertNotIn("custom_ux_test_module", NODE_TYPES)
@@ -403,7 +569,7 @@ class PluginCenterTest(UiBase):
         self.assertEqual(len(self.win.graph.nodes), n0 + 2)
         self.assertEqual(len(self.win.graph.edges), e0 + 1)
         top_titles = [self.win.toolbox.tree.topLevelItem(i).text(0) for i in range(self.win.toolbox.tree.topLevelItemCount())]
-        self.assertTrue(any("自訂模塊" in t for t in top_titles))
+        self.assertTrue(any("自訂模組" in t for t in top_titles))
         from seelab.plugins import modules
         modules.delete_fragment(fname)
 

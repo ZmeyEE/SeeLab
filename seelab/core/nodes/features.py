@@ -77,7 +77,7 @@ class KeypointNode(Node):
 @register
 class FeatureMatchNode(Node):
     TYPE = "featurematch"
-    TITLE = "特徵匹配定位"
+    TITLE = "特徵比對定位"
     CATEGORY = "特徵"
     KEYWORDS = ("findHomography", "BFMatcher", "RANSAC", "object recognition", "以圖找圖", "旋轉", "縮放", "辨識物件", "logo")
     DESC = "在場景中找出參考圖（可旋轉、縮放、透視），畫出外框；參考圖要有足夠紋理"
@@ -114,7 +114,7 @@ class FeatureMatchNode(Node):
         pairs = cv2.BFMatcher(norm).knnMatch(des_r, des_s, k=2)
         good = [m for m, n in (pr for pr in pairs if len(pr) == 2) if m.distance < p["ratio"] * n.distance]
         if len(good) < max(4, p["min_inliers"]):
-            self.info = {"count": 0, "text": T("好匹配 {0} 個，不足", len(good))}
+            self.info = {"count": 0, "text": T("好比對 {0} 個，不足", len(good))}
             return out, [], []
         src = np.float32([kp_r[m.queryIdx].pt for m in good]).reshape(-1, 1, 2)
         dst = np.float32([kp_s[m.trainIdx].pt for m in good]).reshape(-1, 1, 2)
@@ -127,28 +127,28 @@ class FeatureMatchNode(Node):
         quad = cv2.perspectiveTransform(np.float32([[0, 0], [w, 0], [w, h], [0, h]]).reshape(-1, 1, 2), H)
         quad_i = quad.astype(np.int32)
         if not cv2.isContourConvex(quad_i):
-            self.info = {"count": 0, "text": T("投影外框扭曲，視為誤匹配")}
+            self.info = {"count": 0, "text": T("投影外框扭曲，視為誤比對")}
             return out, [], []
         cv2.polylines(out, [quad_i], True, (0, 255, 0), 3, cv2.LINE_AA)
         x, y, bw, bh = cv2.boundingRect(quad_i)
-        self.info = {"count": 1, "text": T("找到；內點 {0}／好匹配 {1}", n_in, len(good))}
+        self.info = {"count": 1, "text": T("找到；內點 {0}／好比對 {1}", n_in, len(good))}
         return out, [quad_i], [(x, y, bw, bh, n_in / len(good), "match")]
 
 
 @register
 class TemplateMatchNode(Node):
     TYPE = "template"
-    TITLE = "模板匹配"
+    TITLE = "樣板比對"
     CATEGORY = "特徵"
-    KEYWORDS = ("matchTemplate", "template", "以圖找圖", "模板", "找相同", "取樣")
-    DESC = "在場景中找出和模板相同的小圖，可找多個；模板可接第二個輸入，或在預覽框選一塊"
-    INPUTS = (("場景", "image"), ("模板（選接）", "image"))
+    KEYWORDS = ("matchTemplate", "template", "以圖找圖", "樣板", "找相同", "取樣")
+    DESC = "在場景中找出和樣板相同的小圖，可找多個；樣板可接第二個輸入，或在預覽框選一塊"
+    INPUTS = (("場景", "image"), ("樣板（選接）", "image"))
     OUTPUTS = (("標註影像", "image"), ("框", "boxes"))
     REQUIRED = 1
     SAMPLE = True
-    SAMPLE_HINT = "在預覽圖框選一塊當模板（會存進專案檔）"
+    SAMPLE_HINT = "在預覽圖框選一塊當樣板（會存進專案檔）"
     PARAMS = (
-        Param("template", "已儲存的模板（框選取得）", "blob", ""),
+        Param("template", "已儲存的樣板（框選取得）", "blob", ""),
         Param("method", "比對方法", "choice", "ccoeff", choices=("ccoeff", "ccorr", "sqdiff")),
         Param("threshold", "相似度門檻", "float", 0.8, 0.1, 1.0, 0.01),
         Param("multiscale", "多尺度（0.6~1.4 倍）", "bool", False),
@@ -161,10 +161,10 @@ class TemplateMatchNode(Node):
         scene, tpl_in = inputs
         tpl = tpl_in if tpl_in is not None else decode_blob(self.params["template"])
         if tpl is None:
-            raise ValueError(T("尚無模板：請接第二個輸入，或選取後在預覽框選"))
+            raise ValueError(T("尚無樣板：請接第二個輸入，或選取後在預覽框選"))
         p = self.params
         if gray(tpl).std() < 1.0:
-            raise ValueError(T("模板幾乎是單一顏色，沒有紋理可比對：請框選包含邊緣或圖案的區域"))
+            raise ValueError(T("樣板幾乎是單一顏色，沒有紋理可比對：請框選包含邊緣或圖案的區域"))
         g, boxes = gray(scene), []
         scales = [0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4] if p["multiscale"] else [1.0]
         for s in scales:
