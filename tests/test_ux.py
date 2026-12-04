@@ -966,7 +966,7 @@ class ExportPythonUiTest(UiBase):
     def test_menu_entry_writes_a_script_that_runs_and_names_unsupported_nodes(self):
         from PyQt6.QtWidgets import QFileDialog, QMessageBox
         win = self.win
-        win.graph.add_node("kmeans", "km", pos=(0, 3000))                   # a node the exporter leaves out
+        win.graph.add_node("mp_hands", "km", pos=(0, 3000))                 # a node the exporter leaves out
         win.canvas.rebuild()
         out = os.path.join(TMP, "exported_flow.py")
         shown = []
