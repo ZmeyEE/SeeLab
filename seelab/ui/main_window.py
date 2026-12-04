@@ -675,6 +675,7 @@ class MainWindow(QMainWindow):
         act(m, T("儲存預覽影像…"), self.save_preview_image, "Ctrl+Shift+P")
         act(m, T("匯出選取節點的結果（JSON／CSV）…"), self.export_results, "Ctrl+E")
         act(m, T("匯出流程參數與實驗報告（Markdown／CSV／JSON）…"), self.export_flow_report, "Ctrl+Shift+E")
+        act(m, T("匯出成 Python 腳本…"), self.export_python, "Ctrl+Shift+X")
         m.addSeparator()
         act(m, T("離開"), self.close, "Ctrl+Q")
 
@@ -1268,6 +1269,32 @@ class MainWindow(QMainWindow):
             with open(path, "w", encoding="utf-8") as f:
                 json.dump(node_results(node, outs), f, ensure_ascii=False, indent=2)
         self.statusBar().showMessage(T("已匯出 {0}", path), 5000)
+
+    def export_python(self):
+        """File -> Export as Python script: the whole flow as a stand-alone script that needs only OpenCV and NumPy (core/pyexport.py).
+        Nodes the exporter does not support are named in a message and left out of the script (their outputs are None)."""
+        from ..core import pyexport
+        if not self.graph.nodes:
+            QMessageBox.information(self, T("匯出成 Python 腳本"), T("流程是空的，先加幾個節點。"))
+            return
+        res = pyexport.export(self.graph)
+        base = os.path.splitext(os.path.basename(self.path))[0].replace(".seelab", "") if self.path else "flow"
+        start = os.path.join(appdata.get("last_dir") or "", f"{base}_flow.py")
+        path, _ = QFileDialog.getSaveFileName(self, T("匯出成 Python 腳本"), start, "Python (*.py)")
+        if not path:
+            return
+        try:
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(res.code)
+        except OSError as e:
+            QMessageBox.warning(self, T("匯出成 Python 腳本"), f"{type(e).__name__}: {e}")
+            return
+        appdata.set("last_dir", os.path.dirname(path))
+        self.statusBar().showMessage(T("已匯出 {0}（{1} 個節點）", path, len(res.exported)), 8000)
+        if res.skipped:
+            names = "\n".join(f"- {node_mod.title_of(type(self.graph.nodes[nid]))} ({nid})" for nid, _t in res.skipped)
+            QMessageBox.information(self, T("匯出成 Python 腳本"),
+                                    T("已匯出，但下面 {0} 個節點不支援匯出（深度學習、追蹤等），腳本裡它們的輸出是 None，需要它們的節點不會執行：", len(res.skipped)) + "\n\n" + names)
 
     def export_flow_report(self):
         """Write an experiment report of the whole flow: every node, connection and parameter, the software versions,

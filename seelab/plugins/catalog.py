@@ -230,3 +230,24 @@ def pack_for_module(name: str) -> Item | None:
 def hint_for_module(name: str) -> str:
     p = pack_for_module(name)
     return T("缺少功能包「{0}」，請到上方「擴充中心」分頁安裝", T(p.title)) if p else ""
+
+
+def plan_install_all() -> tuple[list[Item], list[tuple[Item, str]]]:
+    """What "install / download everything" would do: (items to install in a safe order, [(item skipped, reason)]).
+    Items that are already installed are left out. Packs that cannot live together (the CPU and the GPU build of PyTorch) are not both chosen: the first
+    in the list (the CPU build) wins, unless the other one is already installed. The catalog order puts packs before models and a pack before the packs and models
+    that need it, so that order is kept: nothing is ever installed before what it needs."""
+    chosen: list[Item] = []
+    skipped: list[tuple[Item, str]] = []
+    ids: set[str] = set()
+    for it in ITEMS:
+        if installed(it):
+            continue
+        rival = next((o for o in it.exclusive if installed(BY_ID[o]) or o in ids), None)
+        if rival is not None:
+            skipped.append((it, T("和「{0}」不能並存，不重複安裝", T(BY_ID[rival].title))))
+            continue
+        chosen.append(it)
+        ids.add(it.id)
+    return chosen, skipped
+

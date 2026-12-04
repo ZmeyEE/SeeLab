@@ -878,6 +878,121 @@ class TrainerUiTest(UiBase):
         dlg.close()
 
 
+class InstallAllTest(UiBase):
+    """"Download everything" in the Extension Center. Nothing is really downloaded: the installer and the installed-check are replaced."""
+
+    def setUp(self):
+        super().setUp()
+        from seelab.plugins import catalog, installer
+        self.catalog, self.installer = catalog, installer
+        self.have = set()                                          # ids that count as installed
+        self._orig = (catalog.installed, installer.install_item, catalog.missing_needs)
+        catalog.installed = lambda item: item.id in self.have
+        catalog.missing_needs = lambda item: []
+        self.calls = []
+
+    def tearDown(self):
+        self.catalog.installed, self.installer.install_item, self.catalog.missing_needs = self._orig
+        super().tearDown()
+
+    def test_plan_picks_one_torch_build_and_keeps_needs_before_dependents(self):
+        todo, skipped = self.catalog.plan_install_all()
+        ids = [i.id for i in todo]
+        self.assertIn("torch-cpu", ids)
+        self.assertNotIn("torch-cuda", ids)                                      # the two builds cannot live together: the CPU one is chosen
+        self.assertIn("torch-cuda", [i.id for i, _w in skipped])
+        self.assertLess(ids.index("torch-cpu"), ids.index("ultralytics"))        # a pack comes before what needs it
+        self.assertLess(ids.index("transformers"), ids.index("m-detr"))
+        self.assertLess(max(ids.index(i.id) for i in todo if i.kind == "pack"), min(ids.index(i.id) for i in todo if i.kind == "model"))
+        self.have |= {"mediapipe", "m-yunet"}
+        ids2 = [i.id for i in self.catalog.plan_install_all()[0]]
+        self.assertNotIn("mediapipe", ids2)                                      # what is installed is left out
+        self.assertNotIn("m-yunet", ids2)
+        self.have.add("torch-cuda")
+        ids3 = [i.id for i in self.catalog.plan_install_all()[0]]
+        self.assertNotIn("torch-cpu", ids3)                                      # the GPU build is there: no CPU build on top of it
+
+    def test_button_asks_first_then_installs_everything_in_order_and_survives_a_failure(self):
+        from PyQt6.QtWidgets import QMessageBox
+        pc = self.win.center_plugins
+        asked, shown = [], []
+
+        def fake_install(item, progress=None, log=None, cancel=None):
+            self.calls.append(item.id)
+            if item.id == "ocr":
+                raise RuntimeError("network down")
+            self.have.add(item.id)
+        self.installer.install_item = fake_install
+        orig_q, orig_i = QMessageBox.question, QMessageBox.information
+        QMessageBox.question = staticmethod(lambda *a, **k: asked.append(a[2]) or QMessageBox.StandardButton.Yes)
+        QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))
+        try:
+            pc.refresh()
+            self.assertTrue(pc.btn_all.isEnabled())
+            todo = [i.id for i in self.catalog.plan_install_all()[0]]
+            pc.install_all()
+            import time
+            t = time.time()
+            while (pc._queue or pc.worker.isRunning() or pc._queue_total) and time.time() - t < 20:
+                self.app.processEvents()
+                time.sleep(0.01)
+        finally:
+            QMessageBox.question, QMessageBox.information = orig_q, orig_i
+        self.assertEqual(len(asked), 1)                                          # one question for the whole list, with the names in it
+        self.assertIn("MediaPipe", asked[0])
+        self.assertEqual(self.calls, todo)                                       # everything, in the planned order
+        self.assertEqual(len(shown), 1)
+        self.assertIn("1", shown[0])                                             # a summary that counts the one failure
+        self.assertIn("RapidOCR", shown[0])                                      # and names it
+        pc.refresh()
+        self.assertFalse(pc.btn_all.isEnabled() and not self.catalog.plan_install_all()[0])
+
+    def test_nothing_to_do_says_so(self):
+        from PyQt6.QtWidgets import QMessageBox
+        self.have = {i.id for i in self.catalog.ITEMS}
+        shown = []
+        orig = QMessageBox.information
+        QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))
+        try:
+            self.win.center_plugins.refresh()
+            self.assertFalse(self.win.center_plugins.btn_all.isEnabled())
+            self.win.center_plugins.install_all()
+        finally:
+            QMessageBox.information = orig
+        self.assertEqual(len(shown), 1)
+
+
+class ExportPythonUiTest(UiBase):
+    def test_menu_entry_writes_a_script_that_runs_and_names_unsupported_nodes(self):
+        from PyQt6.QtWidgets import QFileDialog, QMessageBox
+        win = self.win
+        win.graph.add_node("kmeans", "km", pos=(0, 3000))                   # a node the exporter leaves out
+        win.canvas.rebuild()
+        out = os.path.join(TMP, "exported_flow.py")
+        shown = []
+        orig_f, orig_i = QFileDialog.getSaveFileName, QMessageBox.information
+        QFileDialog.getSaveFileName = staticmethod(lambda *a, **k: (out, ""))
+        QMessageBox.information = staticmethod(lambda *a, **k: shown.append(a[2]))
+        try:
+            win.export_python()
+        finally:
+            QFileDialog.getSaveFileName, QMessageBox.information = orig_f, orig_i
+        code = open(out, encoding="utf-8").read()
+        compile(code, out, "exec")
+        self.assertIn("def run_flow", code)
+        self.assertEqual(len(shown), 1)                                      # one message naming what was left out
+        self.assertIn("km", shown[0])
+
+    def test_no_two_menu_actions_share_a_shortcut(self):
+        from PyQt6.QtGui import QAction
+        seen = {}
+        for a in self.win.findChildren(QAction):
+            key = a.shortcut().toString()
+            if key:
+                self.assertNotIn(key, seen, f"{key} is used by both {seen.get(key)!r} and {a.text()!r}")
+                seen[key] = a.text()
+
+
 class UndoKeyTest(UiBase):
     """Ctrl+Z must undo the flow even when the focus sits in an input box that has nothing of its own to undo."""
 

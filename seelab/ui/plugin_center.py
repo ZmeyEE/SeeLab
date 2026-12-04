@@ -7,11 +7,13 @@
 
 Installing and downloading run in a background thread (Worker), one item at a time, so the UI does not freeze; when done the state refreshes and a changed signal is emitted (the toolbox updates with it).
 Nothing is installed on its own: every action is triggered by the user pressing a button.
+"Download everything" first shows what it will install (names and rough sizes) and asks; after a yes it works through the list one item at a time
+(a failure does not stop the rest; Cancel stops after the current item), then shows a summary.
 """
 import os
 import threading
 
-from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import Qt, QThread, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QColor, QDesktopServices
 from PyQt6.QtWidgets import (QFileDialog, QHBoxLayout, QHeaderView, QInputDialog, QLabel, QListWidget, QListWidgetItem,
                              QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QSplitter, QTabWidget, QTableWidget,
@@ -64,6 +66,9 @@ class PluginCenter(QWidget):
         self.worker: Worker | None = None
         self.tables: dict[str, QTableWidget] = {}
         self.buttons: dict[str, tuple] = {}    # item.id -> (install button, remove button)
+        self._queue: list[catalog.Item] = []   # "download everything": the items still to do
+        self._queue_total, self._queue_done, self._queue_failed = 0, 0, []
+        self._queue_cancelled = False
 
         # ----- Top: data locations -----
         self.lbl_home = QLabel(T("資料資料夾：{0}", appdata.app_home()))
@@ -81,6 +86,11 @@ class PluginCenter(QWidget):
         top.addLayout(col, 1)
         top.addWidget(self.btn_models)
         top.addWidget(btn_open)
+        self.btn_all = QPushButton(T("一鍵下載全部…"))
+        self.btn_all.setObjectName("primary")
+        self.btn_all.setToolTip(T("把還沒安裝的功能包、模型、範例素材一次裝完（先列出清單讓你確認）"))
+        self.btn_all.clicked.connect(self.install_all)
+        top.addWidget(self.btn_all)
 
         # ----- Middle: tabs -----
         self.inner = QTabWidget()
@@ -181,13 +191,14 @@ class PluginCenter(QWidget):
             rem.setEnabled(ok and not busy)
         self.lbl_models.setText(T("模型資料夾：{0}", catalog.model_root()))
         self.btn_cancel.setEnabled(busy)
+        self.btn_all.setEnabled(not busy and bool(catalog.plan_install_all()[0]))
         self.refresh_custom()
 
     # ---------- Install and uninstall ----------
-    def start(self, item: catalog.Item, action: str):
+    def start(self, item: catalog.Item, action: str, from_queue: bool = False):
         if self.worker is not None and self.worker.isRunning():
             return
-        if action == "install" and item.kind == "pack" and item.id == "ultralytics":
+        if action == "install" and item.kind == "pack" and item.id == "ultralytics" and not from_queue:       # a queue was confirmed as a whole, with this reminder in its list
             r = QMessageBox.question(self, T("授權提醒"), T("Ultralytics 使用 AGPL-3.0 授權：用它做出的軟體若要對外散布，需要遵守 AGPL（或另外購買商業授權）。\n自己實驗使用沒有問題。要繼續安裝嗎？"))
             if r != QMessageBox.StandardButton.Yes:
                 return
@@ -198,7 +209,8 @@ class PluginCenter(QWidget):
         self.worker.log.connect(self.log_box.appendPlainText)
         self.worker.finished_ok.connect(lambda m: self._finish(m, True))
         self.worker.failed.connect(lambda m: self._finish(m, False))
-        self.lbl_status.setText((T("安裝：") if action == "install" else T("移除：")) + item.title)
+        step = T("（{0}/{1}）", self._queue_done + len(self._queue_failed) + 1, self._queue_total) if from_queue else ""
+        self.lbl_status.setText((T("安裝：") if action == "install" else T("移除：")) + item.title + step)
         self.worker.start()
         self.refresh()
 
@@ -209,7 +221,49 @@ class PluginCenter(QWidget):
 
     def cancel(self):
         if self.worker is not None:
+            self._queue_cancelled = bool(self._queue_total)        # during "download everything" it also drops the items that have not started
+            self._queue.clear()
             self.worker.cancel.set()
+
+    # ---------- Download everything ----------
+    def install_all(self):
+        """Ask, then install every item that is not installed yet, one after another."""
+        if self.worker is not None and self.worker.isRunning():
+            return
+        todo, skipped = catalog.plan_install_all()
+        if not todo:
+            QMessageBox.information(self, T("一鍵下載全部"), T("全部都已經安裝好了。"))
+            return
+        lines = [f"- {T(i.title)}  {T(i.size)}" for i in todo]
+        text = T("要安裝或下載以下 {0} 項嗎？", len(todo)) + "\n\n" + "\n".join(lines)
+        text += "\n\n" + T("大小是大概的數字；PyTorch、模型加起來可能有數百 MB 到數 GB，需要網路，下載會花一些時間。中途可以按「取消」。")
+        if any(i.id == "ultralytics" for i in todo):
+            text += "\n\n" + T("Ultralytics 使用 AGPL-3.0 授權：用它做出的軟體若要對外散布，需要遵守 AGPL（或另外購買商業授權）。自己實驗使用沒有問題。")
+        if skipped:
+            text += "\n\n" + T("不會裝的：") + "\n" + "\n".join(f"・{T(i.title)}：{why}" for i, why in skipped)
+        if QMessageBox.question(self, T("一鍵下載全部"), text) != QMessageBox.StandardButton.Yes:
+            return
+        self._queue = list(todo)
+        self._queue_total, self._queue_done, self._queue_failed, self._queue_cancelled = len(todo), 0, [], False
+        self.log_box.clear()
+        self._next_in_queue()
+
+    def _next_in_queue(self):
+        if self._queue:
+            self.start(self._queue.pop(0), "install", from_queue=True)
+        else:
+            self._queue_summary()
+
+    def _queue_summary(self):
+        total, done, failed = self._queue_total, self._queue_done, self._queue_failed
+        self._queue_total = 0
+        left = total - done - len(failed)
+        text = T("完成：成功 {0} 項、失敗 {1} 項。", done, len(failed)) + (T("　取消，剩下 {0} 項沒做。", left) if left > 0 else "")
+        if failed:
+            text += "\n\n" + "\n".join(f"・{title}：{msg.splitlines()[0][:120]}" for title, msg in failed)
+        self.lbl_status.setText(text.splitlines()[0])
+        self.log_box.appendPlainText(text)
+        QMessageBox.information(self, T("一鍵下載全部"), text)
 
     def _on_progress(self, frac: float, text: str):
         if frac < 0:
@@ -224,10 +278,18 @@ class PluginCenter(QWidget):
         self.bar.setValue(1000 if ok else 0)
         self.lbl_status.setText(msg)
         self.log_box.appendPlainText(("✔ " if ok else "✘ ") + msg)
+        item = self.worker.item if self.worker is not None else None
         if self.worker is not None:
             self.worker.wait()
+        if self._queue_total and item is not None:
+            if ok:
+                self._queue_done += 1
+            else:
+                self._queue_failed.append((T(item.title), msg))
         self.refresh()
         self.changed.emit()
+        if self._queue_total:                                    # one item of "download everything" is done: the next one (a failure does not stop the rest)
+            QTimer.singleShot(0, self._next_in_queue if not self._queue_cancelled else self._queue_summary)
 
     def wait_idle(self):
         """Wait for the background work to end (for tests and when the window closes)."""
