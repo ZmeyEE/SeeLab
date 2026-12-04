@@ -15,6 +15,7 @@ import numpy as np
 from ..colorspaces import (METHODS, SPACES, convert, delta_e, histograms, parse_hex, range_mask, suggest_ranges, target_lab,
                            to_hex)
 from ..i18n import T
+from .. import sampling
 from ..node import Node, register
 from ..params import Param
 from .util import bgr, grow, shrink
@@ -43,9 +44,8 @@ class _SpaceFilter(Node):
         self.info = {"hist": histograms(data, chans), "text": T("命中 {0:.1%}", np.count_nonzero(mask) / mask.size)}
         return mask
 
-    def apply_sample(self, frame, rect):
-        x0, y0, x1, y1 = rect
-        roi = frame[y0:y1 + 1, x0:x1 + 1]
+    def apply_sample(self, frame, rect, mask=None):
+        roi = sampling.region(frame, rect, mask)
         if roi.size == 0:
             return
         for k, v in suggest_ranges(convert(bgr(roi), self.SPACE), SPACES[self.SPACE]).items():
@@ -140,9 +140,8 @@ class ColorDistanceNode(Node):
             mask, similarity = grow(mask, orig, nearest=True), grow(similarity, orig)
         return mask, similarity
 
-    def apply_sample(self, frame, rect):
-        x0, y0, x1, y1 = rect
-        roi = bgr(frame[y0:y1 + 1, x0:x1 + 1])
+    def apply_sample(self, frame, rect, mask=None):
+        roi = bgr(sampling.region(frame, rect, mask))
         if roi.size == 0:
             return
         med = np.median(roi.reshape(-1, 3), axis=0)                     # median, so a few stray pixels do not shift the target

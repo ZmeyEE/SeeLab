@@ -6,6 +6,7 @@ When adding a node, add a line to NAMES_EN (the key is the node TYPE); a node wi
 """
 
 NAMES_EN = {
+    "collector": "Sample collector", "trained_target": "Custom target detector (trained model)",
     "rgbfilter": "RGB color filter", "hslfilter": "HSL color filter", "labfilter": "CIELAB color filter",
     "oklchfilter": "OKLCH color filter", "cmykfilter": "CMYK color filter", "colordist": "Color distance filter (target color, delta E)",
     "absdiff": "Difference (absdiff)", "adaptive": "Adaptive threshold", "applymask": "Apply mask",

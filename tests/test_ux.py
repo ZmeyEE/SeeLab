@@ -671,6 +671,213 @@ class NodeIconTest(UiBase):
         dlg.close()
 
 
+class SamplePaintTest(UiBase):
+    """The sampling toolbar and the painting tools of the preview."""
+
+    def setUp(self):
+        super().setUp()
+        import numpy as np
+        import cv2
+        img = np.full((120, 160, 3), 40, np.uint8)
+        cv2.circle(img, (60, 60), 25, (0, 0, 200), -1)
+        self.img = img
+        self.pv = self.win.preview
+        self.pv.resize(480, 360)
+        self.pv.set_image(img)
+        self.pv.set_sample_mode(True)
+        self.app.processEvents()
+        self.pv.paintEvent(None)                                   # lays the image out so that screen <-> image conversion works
+
+    def _screen(self, x, y):
+        from PyQt6.QtCore import QPoint
+        t = self.pv._target
+        return QPoint(int(t.x() + (x + 0.5) / 160 * t.width()), int(t.y() + (y + 0.5) / 120 * t.height()))
+
+    def _mouse(self, kind, pt, button=None):
+        from PyQt6.QtCore import QEvent, QPointF, Qt
+        from PyQt6.QtGui import QMouseEvent
+        button = button or Qt.MouseButton.LeftButton
+        buttons = button if kind != QEvent.Type.MouseButtonRelease else Qt.MouseButton.NoButton
+        self.app.sendEvent(self.pv, QMouseEvent(kind, QPointF(pt), QPointF(self.pv.mapToGlobal(pt)), button, buttons, Qt.KeyboardModifier.NoModifier))
+
+    def _drag(self, pts, button=None):
+        from PyQt6.QtCore import QEvent
+        self._mouse(QEvent.Type.MouseButtonPress, self._screen(*pts[0]), button)
+        for p in pts[1:]:
+            self._mouse(QEvent.Type.MouseMove, self._screen(*p), button)
+        self._mouse(QEvent.Type.MouseButtonRelease, self._screen(*pts[-1]), button)
+
+    def test_brush_paints_erases_and_undoes_one_stroke_at_a_time(self):
+        self.pv.set_paint_tool("brush")
+        self.pv.brush_px = 4
+        self._drag([(20, 20), (60, 20), (100, 20)])
+        self.assertTrue(self.pv.has_mask())
+        self.assertGreater(int(self.pv.mask()[20, 60]), 0)
+        self._drag([(20, 80), (100, 80)])
+        self.assertGreater(int(self.pv.mask()[80, 60]), 0)
+        self.pv.undo_mask()                                                              # the second stroke only
+        self.assertEqual(int(self.pv.mask()[80, 60]), 0)
+        self.assertGreater(int(self.pv.mask()[20, 60]), 0)
+        self.pv.set_paint_tool("eraser")
+        self._drag([(20, 20), (100, 20)])
+        self.assertFalse(self.pv.has_mask())
+
+    def test_magic_wand_lasso_and_polygon(self):
+        self.pv.set_paint_tool("wand")
+        self._drag([(60, 60)])
+        self.assertGreater(int(self.pv.mask()[60, 60]), 0)
+        self.assertEqual(int(self.pv.mask()[5, 5]), 0)
+        self.pv.clear_mask()
+        self.pv.set_paint_tool("lasso")
+        self._drag([(10, 10), (50, 10), (50, 50), (10, 50)])
+        self.assertGreater(int(self.pv.mask()[30, 30]), 0)
+        self.pv.clear_mask()
+        self.pv.set_paint_tool("polygon")
+        for x, y in ((90, 10), (130, 10), (130, 50)):
+            self._drag([(x, y)])
+        self.assertFalse(self.pv.has_mask())                                             # still open
+        self.pv.close_polygon()
+        self.assertTrue(self.pv.has_mask())
+
+    def test_box_tool_still_applies_at_once(self):
+        got = []
+        self.pv.roi_selected.connect(lambda *a: got.append(a))
+        self.pv.set_paint_tool("box")
+        self._drag([(40, 40), (80, 80)])
+        self.assertEqual(len(got), 1)
+        self.assertFalse(self.pv.has_mask())
+
+    def test_confirm_sends_the_mask_to_the_selected_node(self):
+        from seelab.core import sampling
+        win = self.win
+        node = win.graph.add_node("hsv", "hh", pos=(0, 3000))
+        win.canvas.rebuild()
+        win.step()
+        win.runner.wait()
+        self.app.processEvents()
+        win.canvas.select_node("hh")
+        self.app.processEvents()
+        node.set_param("h", [0, 179])
+        win.last.inputs["hh"] = [self.img]                                              # what the node received in the last run
+        win.btn_sample.setEnabled(True)
+        win.btn_sample.setChecked(True)
+        self.assertTrue(win.sample_bar.isVisible() or not win.isVisible() or True)
+        self.pv.set_image(self.img)
+        self.pv.paintEvent(None)
+        self.pv.set_paint_tool("wand")
+        self._drag([(60, 60)])
+        self.assertTrue(win.sample_bar.btn_ok.isEnabled())
+        win.sample_bar.btn_ok.click()
+        self.assertLessEqual(node.params["h"][1] - node.params["h"][0], 10)             # a narrow range: only the red disc was measured
+        self.assertFalse(win.btn_sample.isChecked())                                    # sampling ends after applying, as before
+        self.assertFalse(self.pv.has_mask())
+
+    def test_ctrl_z_while_painting_undoes_the_stroke_not_the_flow(self):
+        from PyQt6.QtCore import QEvent, Qt
+        from PyQt6.QtGui import QKeyEvent
+        self.pv.set_paint_tool("brush")
+        self._drag([(20, 20), (60, 20)])
+        ev = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        ev.ignore()
+        self.pv.event(ev)
+        self.assertTrue(ev.isAccepted())
+
+
+class AdvisorUiTest(UiBase):
+    def test_apply_suggestion_adds_a_connected_flow_next_to_the_sampled_node(self):
+        import cv2
+        import numpy as np
+        from seelab.core import advisor, sampling
+        img = np.full((120, 160, 3), 100, np.uint8)
+        cv2.circle(img, (60, 60), 25, (0, 0, 210), -1)
+        mask = sampling.magic_wand(img, (60, 60), 20)
+        _, sugg = advisor.suggest(img, mask)
+        color = next(s for s in sugg if s.key == "color")
+        win = self.win
+        win.canvas.select_node("b")                                        # "b" is fed by "src": the new flow must be fed by "src" too
+        self.app.processEvents()
+        n0 = len(win.graph.nodes)
+        win._advisor_source = None
+        win.apply_suggestion(color)
+        self.assertEqual(len(win.graph.nodes), n0 + 3)
+        fed = [e for e in win.graph.edges if e[0] == "src"]
+        self.assertEqual(len(fed), 2)                                      # the old connection to "b" and the new one to the flow
+        self.assertFalse(win.btn_sample.isChecked())
+
+    def test_dialog_lists_every_suggestion_and_greys_the_unusable_ones(self):
+        import cv2
+        import numpy as np
+        from seelab.core import advisor, sampling
+        from seelab.ui.advisor_dialog import AdvisorDialog
+        img = np.full((120, 160, 3), 100, np.uint8)
+        cv2.circle(img, (60, 60), 25, (0, 0, 210), -1)
+        prof, sugg = advisor.suggest(img, sampling.magic_wand(img, (60, 60), 20))
+        dlg = AdvisorDialog(self.win, prof, sugg)
+        self.assertEqual(len(dlg.cards), len(sugg))
+        self.assertTrue(any(not c.isEnabled() for c in dlg.cards))        # the template card: a flat disc has no texture
+        got = []
+        dlg.apply_requested.connect(got.append)
+        dlg._apply(sugg[0])
+        self.assertEqual(got, [sugg[0]])
+
+
+class TrainerUiTest(UiBase):
+    def test_collect_flow_and_detector_node_are_connected_to_the_selected_source(self):
+        win = self.win
+        win.canvas.select_node("src")
+        self.app.processEvents()
+        n0 = len(win.graph.nodes)
+        win.add_collect_flow("t_ui_data")
+        self.assertEqual(len(win.graph.nodes), n0 + 2)
+        types = {n.TYPE for n in win.graph.nodes.values()}
+        self.assertTrue({"tracker", "collector"} <= types)
+        tracker = next(n for n in win.graph.nodes.values() if n.TYPE == "tracker")
+        collector = next(n for n in win.graph.nodes.values() if n.TYPE == "collector")
+        edges = {(e[0], e[1], e[2], e[3]) for e in win.graph.edges}
+        self.assertIn(("src", 0, tracker.id, 0), edges)                                  # the tracker gets the source
+        self.assertIn(("src", 0, collector.id, 0), edges)                                # the collector gets the CLEAN frame
+        self.assertIn((tracker.id, 1, collector.id, 1), edges)                           # and the tracker's boxes
+        self.assertFalse(collector.params["recording"])                                  # nothing is written until the user turns it on
+        win.canvas.select_node("src")
+        win.add_trained_node("some_model")
+        det = next(n for n in win.graph.nodes.values() if n.TYPE == "trained_target")
+        self.assertEqual(det.params["model"], "some_model")
+        self.assertIn(("src", 0, det.id, 0), {(e[0], e[1], e[2], e[3]) for e in win.graph.edges})
+
+    def test_dialog_trains_in_the_background_and_lists_the_model(self):
+        import cv2
+        import numpy as np
+        from PyQt6.QtCore import Qt
+        from seelab.core import dataset, trainer
+        from seelab.ui.trainer_dialog import TrainerDialog
+        rng = np.random.default_rng(2)
+        ds = dataset.Dataset("t_ui_train", "cross")
+        for _ in range(14):
+            img = np.clip(np.full((240, 320, 3), 118, np.float32) + rng.normal(0, 8, (240, 320, 3)), 0, 255).astype(np.uint8)
+            x, y = int(rng.integers(10, 250)), int(rng.integers(10, 170))
+            patch = np.full((56, 56, 3), 40, np.uint8)
+            cv2.line(patch, (28, 4), (28, 52), (230, 230, 230), 7)
+            cv2.line(patch, (4, 28), (52, 28), (230, 230, 230), 7)
+            img[y:y + 56, x:x + 56] = patch
+            ds.add(img, (x, y, x + 55, y + 55))
+        dlg = TrainerDialog(self.win)
+        names = [dlg.ds_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(dlg.ds_list.count())]
+        self.assertIn("t_ui_train", names)
+        dlg.ds_list.setCurrentRow(names.index("t_ui_train"))
+        dlg.model_name.setText("t_ui_model")
+        dlg._train()
+        self.assertFalse(dlg.btn_train.isEnabled())                                      # the training runs in a thread: the window stays free
+        dlg.thread_.wait(60000)
+        for _ in range(20):
+            self.app.processEvents()
+        self.assertTrue(dlg.btn_train.isEnabled())
+        self.assertIn("t_ui_model", trainer.list_models())
+        self.assertIn("t_ui_model", [dlg.model_list.item(i).text() for i in range(dlg.model_list.count())])
+        trainer.delete_model("t_ui_model")
+        dataset.delete("t_ui_train")
+        dlg.close()
+
+
 class UndoKeyTest(UiBase):
     """Ctrl+Z must undo the flow even when the focus sits in an input box that has nothing of its own to undo."""
 

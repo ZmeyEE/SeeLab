@@ -203,6 +203,23 @@ def stylesheet() -> str:
     QPushButton#primary {{ background-color: {t['accent']}; color: {t['on_accent']}; border-color: {t['accent']}; }}
     QPushButton#primary:hover {{ background-color: {t['accent_hover']}; border-color: {t['accent_hover']}; }}
     QPushButton#primary:disabled {{ background-color: {t['border']}; color: {t['muted']}; border-color: {t['border']}; }}
+    QPushButton#compact {{ padding: {px(5)}px {px(12)}px; border-radius: {px(8)}px; }}
+
+    QToolButton {{
+        background-color: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']}; border-radius: {px(8)}px;
+        padding: {px(5)}px {px(10)}px; font-weight: 600;
+    }}
+    QToolButton:hover {{ background-color: {t['surface2']}; border-color: {t['accent']}; }}
+    QToolButton:pressed {{ background-color: {t['accent_soft']}; }}
+    QToolButton:checked {{ background-color: {t['accent_soft']}; border-color: {t['accent']}; }}
+    QToolButton:disabled {{ background-color: {t['bg']}; color: {t['muted']}; border-color: {t['border']}; }}
+
+    QSlider::groove:horizontal {{ height: {px(4)}px; background: {t['border_strong']}; border-radius: {px(2)}px; }}
+    QSlider::sub-page:horizontal {{ background: {t['accent']}; border-radius: {px(2)}px; }}
+    QSlider::handle:horizontal {{ width: {px(14)}px; height: {px(14)}px; margin: -{px(5)}px 0; border-radius: {px(7)}px;
+        background: {t['surface']}; border: 2px solid {t['accent']}; }}
+    QSlider::handle:horizontal:hover {{ background: {t['accent_soft']}; }}
+
     QPushButton#lang {{ border-radius: {px(14)}px; padding: {px(4)}px {px(16)}px; font-size: {small}pt; background-color: {t['surface']}; }}
     QPushButton#lang:checked {{ background-color: {t['accent']}; color: {t['on_accent']}; border-color: {t['accent']}; }}
 

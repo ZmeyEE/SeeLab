@@ -225,7 +225,7 @@ class TrackerNode(Node):
         self.info = {"count": 1, "text": T("追蹤中 ({0},{1}) {2}x{3}", x, y, w, h)}
         return draw_boxes(frame, boxes), boxes
 
-    def apply_sample(self, frame, rect):
+    def apply_sample(self, frame, rect, mask=None):
         x0, y0, x1, y1 = rect
         self._pending = (x0, y0, max(2, x1 - x0 + 1), max(2, y1 - y0 + 1))
 

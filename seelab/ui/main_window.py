@@ -57,6 +57,7 @@ from .history import History
 from .plugin_center import PluginCenter
 from .quickadd import FRAG_PREFIX, QuickAddPopup
 from .icon_editor import ModuleInfoDialog
+from .sample_bar import SampleBar
 from .selection_bar import SelectionBar
 from . import node_icons
 from ..plugins import icons as icon_store
@@ -295,6 +296,7 @@ class MainWindow(QMainWindow):
         self.toolbox.add_requested.connect(self._add_from_toolbox)
         self.toolbox.icons_changed.connect(lambda: self.canvas.rebuild())      # nodes on the canvas show the new icon
         self.preview.roi_selected.connect(self._on_roi)
+        self.preview.mask_confirmed.connect(self._on_mask)
         self.preview.hover_info.connect(lambda s: self.lbl_hover.setText(s))
         self.panel.param_changed.connect(self._on_param_changed)
         self.panel.bypass_changed.connect(self._on_bypass_changed)
@@ -312,6 +314,10 @@ class MainWindow(QMainWindow):
         pl = QVBoxLayout(preview_box)
         pl.setContentsMargins(0, 0, 0, 0)
         pl.addLayout(view_row)
+        self.sample_bar = SampleBar(self.preview)            # the sampling tools, shown only while "Sample" is on
+        self.sample_bar.analyze_requested.connect(self._open_advisor)
+        self.sample_bar.hide()
+        pl.addWidget(self.sample_bar)
         pl.addWidget(self.preview, 1)
 
         self.canvas = GraphCanvas(graph)
@@ -703,6 +709,9 @@ class MainWindow(QMainWindow):
         self.btn_freeze.toggled.connect(self.act_freeze.setChecked)                  # menu check mark and button stay in step
         act(m, T("上一張圖片（資料夾來源）"), lambda: self.browse_folder(-1), "[")
         act(m, T("下一張圖片（資料夾來源）"), lambda: self.browse_folder(1), "]")
+
+        m = mb.addMenu(T("工具"))
+        act(m, T("蒐集與訓練…"), self.open_trainer)
 
         m = mb.addMenu(T("檢視"))
         act(m, T("流程縮放到全部可見"), self.canvas.fit_all_strict, "Ctrl+0")
@@ -1343,19 +1352,125 @@ class MainWindow(QMainWindow):
 
     # ---------- Sampling ----------
     def _on_sample_toggled(self, on: bool):
+        self.sample_bar.setVisible(on)
+        if on:
+            self.sample_bar.reset()
         self.preview.set_sample_mode(on)
         self._refresh_preview()
 
     def _on_roi(self, x0: int, y0: int, x1: int, y1: int):
+        self._apply_sample((x0, y0, x1, y1), None)
+
+    def _on_mask(self, mask):
+        """Confirm in the sampling toolbar: the painted target goes to the node, with its bounding box."""
+        from ..core import sampling
+        box = sampling.bbox(mask)
+        if box is not None:
+            self._apply_sample(box, mask)
+
+    def open_trainer(self):
+        """Tools -> Collect and train: datasets from video, training a HOG + SVM detector, and the nodes that use them."""
+        from .trainer_dialog import TrainerDialog
+        dlg = TrainerDialog(self)
+        self._trainer_dialog = dlg
+        dlg.exec()
+
+    def _image_source_of_selected(self):
+        """(node id, port) of the selected node's first image output, or None (nothing selected, or it makes no image)."""
         node = self.selected
-        if node is None or not node.SAMPLE or self.last is None:
+        if node is None:
+            return None
+        for i, (_n, tp) in enumerate(node.OUTPUTS):
+            if tp == "image":
+                return node.id, i
+        return None
+
+    def add_collect_flow(self, dataset_name: str):
+        """A tracker and a collector after the selected node: the tracker follows the target, the collector saves frames with its box (see core/nodes/collect.py)."""
+        src = self._image_source_of_selected()
+        frag = {"nodes": [{"id": "t", "type": "tracker", "params": {}, "pos": [0, 0]},
+                          {"id": "c", "type": "collector", "params": {"dataset": dataset_name, "label": dataset_name}, "pos": [330, 0]}],
+                "edges": [{"src": "t", "sport": 1, "dst": "c", "dport": 1}]}
+        ids = self.canvas.insert_fragment(frag, self.canvas.next_free_pos())
+        if src is not None:
+            self.graph.connect(src[0], ids[0], 0, src[1])
+            self.graph.connect(src[0], ids[1], 0, src[1])              # the collector saves the clean frame, not the tracker's annotated one
+        self.canvas.rebuild()
+        self._on_graph_edited()
+
+    def add_trained_node(self, model: str):
+        src = self._image_source_of_selected()
+        frag = {"nodes": [{"id": "n", "type": "trained_target", "params": {"model": model}, "pos": [0, 0]}], "edges": []}
+        ids = self.canvas.insert_fragment(frag, self.canvas.next_free_pos())
+        if src is not None:
+            self.graph.connect(src[0], ids[0], 0, src[1])
+        self.canvas.rebuild()
+        self._on_graph_edited()
+
+    def _open_advisor(self):
+        """"Analyze" in the sampling toolbar: the advisor tries recognition techniques on the painted target and offers the flows."""
+        from ..core import advisor
+        from .advisor_dialog import AdvisorDialog
+        mask, img = self.preview.mask(), self.preview._raw
+        if mask is None or img is None or not mask.any():
             return
-        ins = self.last.inputs.get(node.id, [])
-        src = next((v for v in ins if isinstance(v, np.ndarray)), None)
+        QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            prof, sugg = advisor.suggest(img, mask)
+        except ValueError as e:
+            QApplication.restoreOverrideCursor()
+            QMessageBox.information(self, T("技術建議"), str(e))
+            return
+        finally:
+            while QApplication.overrideCursor() is not None:
+                QApplication.restoreOverrideCursor()
+        self._advisor_source = self._source_of_selected()
+        dlg = AdvisorDialog(self, prof, sugg)
+        dlg.apply_requested.connect(self.apply_suggestion)
+        self._advisor_dialog = dlg
+        dlg.exec()
+
+    def _source_of_selected(self):
+        """(node id, output port) that feeds the first input of the selected node, or None."""
+        node = self.selected
+        if node is None:
+            return None
+        for s_, sp, d, dp in self.graph.edges:
+            if d == node.id and dp == 0:
+                return s_, sp
+        return None
+
+    def apply_suggestion(self, sug):
+        """Add the advisor's flow next to the selected node and connect it to the same source."""
+        from ..core import advisor
+        src = getattr(self, "_advisor_source", None) or self._source_of_selected()
+        ids = self.canvas.insert_fragment(sug.fragment, self.canvas.next_free_pos())
+        advisor.connect_entries(self.graph, sug, ids, src[0] if src else None, src[1] if src else 0)
+        self.canvas.rebuild()
+        self._on_graph_edited()
+        self.btn_sample.setChecked(False)
+        self.statusBar().showMessage(T("已加入「{0}」流程（{1} 個節點）", sug.title, len(ids)), 6000)
+
+    def _sample_source(self):
+        """The first image the selected node received in the last run (what the preview shows while sampling), or None."""
+        node = self.selected
+        if node is None or self.last is None:
+            return None
+        return next((v for v in self.last.inputs.get(node.id, []) if isinstance(v, np.ndarray)), None)
+
+    def _apply_sample(self, rect, mask):
+        import inspect
+        node = self.selected
+        if node is None or not node.SAMPLE:
+            return
+        src = self._sample_source()
         if src is None:
             return
         try:
-            node.apply_sample(src, (x0, y0, x1, y1))
+            if mask is not None and "mask" in inspect.signature(node.apply_sample).parameters:
+                node.apply_sample(src, rect, mask)         # a custom node written for the old signature gets the box only
+            else:
+                node.apply_sample(src, rect)
         except Exception as e:  # noqa: BLE001  a failed sample (for example a box outside the picture) only shows a hint and must not crash the window
             QMessageBox.warning(self, T("取樣失敗"), f"{type(e).__name__}: {e}")
             return

@@ -154,6 +154,8 @@ GLYPHS: dict[str, list] = {
     "record": [("c", 12, 12, 8), ("C", 12, 12, 3.5)],
     "zonecount": [("p", 4, 8, 12, 4, 20, 9, 18, 19, 7, 19, 4, 8), ("p", 9, 13, 11, 15, 15, 11)],
     "linecross": [("l", 3, 12, 21, 12), ("p", 12, 20, 12, 5), ("p", 9, 8, 12, 5, 15, 8)],
+    "dataset": [("r", 3, 7, 14, 12), ("p", 17, 5, 21, 5, 21, 15), ("C", 10, 13, 2), ("p", 5, 17, 8, 12, 11, 17), ("p", 12, 3, 12, 6), ("p", 10.5, 4.5, 13.5, 4.5)],
+    "target": [("r", 4, 4, 16, 16), ("c", 12, 12, 4), ("l", 12, 1.5, 12, 6), ("l", 12, 18, 12, 22.5), ("l", 1.5, 12, 6, 12), ("l", 18, 12, 22.5, 12)],
     # custom module (flow fragment)
     "puzzle": [("p", 5, 8, 10, 8, 10, 6, 12, 4, 14, 6, 14, 8, 19, 8, 19, 13, 21, 14, 21, 17, 19, 18, 19, 20, 5, 20, 5, 8)],
 }
@@ -186,7 +188,7 @@ NODE_GLYPH: dict[str, tuple[str, str]] = {
     "histogram": ("histogram", ""), "fft": ("fft", ""), "quality": ("quality", ""), "similarity": ("similarity", ""), "imagehash": ("hash", ""),
     "drawboxes": ("drawboxes", ""), "drawpoints": ("drawpoints", ""), "drawcontours": ("drawcontours", ""), "drawlines": ("drawlines", ""),
     "filterboxes": ("filterboxes", ""), "count": ("count", ""), "text": ("text", ""), "recorder": ("record", ""), "zonecount": ("zonecount", ""),
-    "linecross": ("linecross", ""),
+    "linecross": ("linecross", ""), "collector": ("dataset", ""), "trained_target": ("target", ""),
 }
 
 CUSTOM_GLYPH = ("puzzle", "")
@@ -308,6 +310,24 @@ def pixmap_for(type_: str, size: int = 20, ratio: float = 2.0) -> QPixmap:
 
 def icon_for(type_: str, size: int = 20) -> QIcon:
     return QIcon(pixmap_for(type_, size))
+
+
+def glyph_icon(ops: list, size: int = 18, color: str | None = None, ratio: float = 2.0) -> QIcon:
+    """An icon from a drawing in the glyph language (see the top of this file), in the theme text color: for tool buttons that are not nodes."""
+    key = ("g", id(ops), size, ratio, color, theme.name())
+    if key not in _cache:
+        px = int(size * ratio)
+        img = QImage(px, px, QImage.Format.Format_ARGB32_Premultiplied)
+        img.fill(Qt.GlobalColor.transparent)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        p.scale(px / 24, px / 24)
+        _draw_glyph(p, ops, QColor(color or theme.TEXT), "")
+        p.end()
+        pm = QPixmap.fromImage(img)
+        pm.setDevicePixelRatio(ratio)
+        _cache[key] = QIcon(pm)
+    return _cache[key]
 
 
 def clear_cache() -> None:

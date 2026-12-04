@@ -10,6 +10,7 @@ The reference image / template can come from the second input (for example a fil
 import cv2
 import numpy as np
 
+from .. import sampling
 from ..node import Node, register
 from ..params import Param
 from .util import bgr, decode_blob, draw_boxes, encode_blob, gray, nms_boxes
@@ -180,8 +181,8 @@ class TemplateMatchNode(Node):
         self.info = {"count": len(boxes), "text": f"找到 {len(boxes)} 個" + (f"，最高 {boxes[0][4]:.2f}" if boxes else "")}
         return draw_boxes(scene, boxes), boxes
 
-    def apply_sample(self, frame, rect):
+    def apply_sample(self, frame, rect, mask=None):
         x0, y0, x1, y1 = rect
-        roi = frame[y0:y1 + 1, x0:x1 + 1]
+        roi = sampling.crop_masked(frame, mask) if mask is not None and mask.any() else frame[y0:y1 + 1, x0:x1 + 1]
         if roi.size:
             self.set_param("template", encode_blob(roi))

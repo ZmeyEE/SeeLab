@@ -95,8 +95,10 @@ class Node:
         """
         raise NotImplementedError
 
-    def apply_sample(self, frame, rect: tuple[int, int, int, int]):
-        """Implemented by nodes with SAMPLE=True: the user boxed rect=(x0, y0, x1, y1) (inclusive) in the preview; frame is the first image this node received."""
+    def apply_sample(self, frame, rect: tuple[int, int, int, int], mask=None):
+        """Implemented by nodes with SAMPLE=True: the user boxed rect=(x0, y0, x1, y1) (inclusive) in the preview; frame is the first image this node received.
+        mask is None for a plain box; when the target was painted it is a uint8 array of the frame's size (255 = target) and rect is its bounding box
+        (see core/sampling.py: region() and crop_masked() give nodes what they need)."""
         raise NotImplementedError
 
     def close(self):

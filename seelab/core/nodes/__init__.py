@@ -4,7 +4,7 @@ Nodes that need extra packages (mediapipe, readers, tracking, skimage_nodes, hf_
 so the modules can be imported even when the packages are not installed and an error appears only when that node is used.
 """
 from . import (source, color, colorfilters, filters, edges, geometry, shapes, features, detect, motion, dnn, ops, output,  # noqa: F401
-               mediapipe_nodes, readers, tracking, skimage_nodes, hf_nodes)
+               mediapipe_nodes, readers, tracking, skimage_nodes, hf_nodes, collect)
 from ..names_en import NAMES_EN            # noqa: E402
 from ..node import NODE_TYPES              # noqa: E402
 

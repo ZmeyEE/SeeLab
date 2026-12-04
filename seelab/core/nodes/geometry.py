@@ -92,7 +92,7 @@ class CropNode(Node):
         h = p["h"] or H - y
         return img[y:y + h, x:x + w]
 
-    def apply_sample(self, frame, rect):
+    def apply_sample(self, frame, rect, mask=None):
         x0, y0, x1, y1 = rect
         for k, v in (("x", x0), ("y", y0), ("w", x1 - x0 + 1), ("h", y1 - y0 + 1)):
             self.set_param(k, v)

@@ -14,6 +14,7 @@ KMeansNode       K-means color quantization (reduce the image to K colors)
 import cv2
 import numpy as np
 
+from .. import sampling
 from ..node import Node, register
 from ..params import Param
 from ..stats import hsv_histograms, hsv_mask, suggest_hsv_range
@@ -50,9 +51,8 @@ class HSVFilterNode(Node):
         self.info = {"hist": hsv_histograms(hsv), "text": T("命中 {0:.1%}", np.count_nonzero(mask) / mask.size)}
         return mask
 
-    def apply_sample(self, frame, rect):
-        x0, y0, x1, y1 = rect
-        roi = frame[y0:y1 + 1, x0:x1 + 1]
+    def apply_sample(self, frame, rect, mask=None):
+        roi = sampling.region(frame, rect, mask)
         if roi.size == 0:
             return
         for k, v in suggest_hsv_range(cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)).items():
