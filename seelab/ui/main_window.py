@@ -100,7 +100,7 @@ HELP_TEXT = """流程畫布
   B                         停用／啟用選取的節點（停用＝略過，影像原樣傳給下游）
   節點耗時標紅              這個節點占了整張影格一半以上的時間，是瓶頸
 
-節點多選（Ctrl+點選，或拖曳框選；選兩個以上畫布左邊會浮出同樣功能的快速操作列）
+節點多選（Ctrl+點選，或拖曳框選；選兩個以上會浮出圖示快速操作列，滑鼠移上去看說明，拖它的點點可貼到上下左右任一邊）
   C                         串接：依選取的先後順序一個接一個
   Shift+C                   星形連接：第一個選取的節點接到其他所有選取的節點
   U                         斷開選取節點之間的連線
@@ -320,9 +320,9 @@ class MainWindow(QMainWindow):
         self.canvas.quick_add_requested.connect(self._quick_add)
         self.canvas.notice.connect(lambda m: self.statusBar().showMessage(m, 5000))
         self.selection_bar = SelectionBar(self.canvas, [
-            (T("整理選取"), "Ctrl+L", T("只整理選取的節點（自動排版）"), 2, lambda: self.arrange(True)),
-            (T("整理全部"), "Ctrl+Shift+L", T("整理整張流程（自動排版）"), 1, lambda: self.arrange(False)),
-            (T("存成自訂模組"), "Ctrl+Shift+M", T("把選取的節點存成可重複使用的自訂模組"), 1, self.save_selection_as_module),
+            ("arrange_sel", T("整理選取"), "Ctrl+L", T("只整理選取的節點（自動排版）"), 2, lambda: self.arrange(True)),
+            ("arrange_all", T("整理全部"), "Ctrl+Shift+L", T("整理整張流程（自動排版）"), 1, lambda: self.arrange(False)),
+            ("module", T("存成自訂模組"), "Ctrl+Shift+M", T("把選取的節點存成可重複使用的自訂模組"), 1, self.save_selection_as_module),
         ])
         self.canvas.save_module_requested.connect(self.save_selection_as_module)
         self.canvas.fragment_drop_requested.connect(self.insert_module)

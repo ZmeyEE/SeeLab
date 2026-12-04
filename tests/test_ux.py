@@ -442,12 +442,42 @@ class QuickActionTest(UiBase):
         self.assertFalse(bar.isVisible())
         self.pick("x", "y")
         self.assertTrue(bar.isVisible())
-        self.assertIn("2", bar.title.text())
+        self.assertEqual(bar.count.text(), "2")
         self.pick("x", "y")
         from seelab.core.i18n import T
-        enabled = {b.layout().itemAt(0).widget().text(): b.isEnabled() for b, _n in bar.buttons}
-        self.assertTrue(enabled[T("刪除")])
-        self.assertFalse(enabled[T("水平等距")])                       # needs three nodes
+        enabled = {b.kind: b.isEnabled() for b, _n in bar.buttons}
+        self.assertTrue(enabled["delete"])
+        self.assertFalse(enabled["dist_h"])                          # needs three nodes
+        tips = {b.kind: b.toolTip() for b, _n in bar.buttons}
+        self.assertIn(T("刪除"), tips["delete"])                      # the name, key and explanation live in the tooltip, the button shows only the icon
+        self.assertIn("Del", tips["delete"])
+
+    def test_every_bar_button_has_an_icon_and_a_tooltip(self):
+        from seelab.ui.selection_bar import ICONS
+        bar = self.win.selection_bar
+        self.pick("x", "y")
+        kinds = [b.kind for b, _n in bar.buttons]
+        self.assertEqual(len(kinds), len(set(kinds)))                # one icon per action
+        for b, _n in bar.buttons:
+            self.assertIn(b.kind, ICONS)
+            self.assertTrue(b.toolTip())
+            self.assertEqual(b.text(), "")                           # icon only, so nothing can be clipped
+
+    def test_bar_snaps_to_the_edge_nearest_the_cursor_and_remembers_it(self):
+        from PyQt6.QtCore import QPoint
+        from seelab.core import appdata
+        bar = self.win.selection_bar
+        self.pick("x", "y")
+        W, H = self.cv.width(), self.cv.height()
+        for edge, pt in (("bottom", QPoint(W // 2, H - 3)), ("right", QPoint(W - 3, H // 2)), ("top", QPoint(W // 2, 3)), ("left", QPoint(3, H // 2))):
+            bar.begin_drag()
+            bar.snap(pt)
+            self.assertEqual(bar.edge, edge)
+            self.assertEqual(appdata.get("selbar_place")["edge"], edge)
+            vertical = edge in ("left", "right")
+            self.assertEqual(bar.height() > bar.width(), vertical)                      # a column at the side edges, a row at the top and bottom
+            inside = self.cv.rect().adjusted(0, 0, 1, 1)
+            self.assertTrue(inside.contains(bar.geometry()), (edge, bar.geometry(), self.cv.rect()))
 
     def test_daisy_chain_follows_the_order_of_selection(self):
         self.pick("z", "x", "y")                                  # clicked in this order, not left to right
