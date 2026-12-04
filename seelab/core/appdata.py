@@ -21,7 +21,7 @@ DEFAULTS = {
     "name_mode": "",            # Node name display: zh / en / both; empty = follow the UI language
     "recent_files": [],         # Recently opened projects (at most 10)
     "last_dir": "",             # The folder of the last file chosen; the next file dialog starts there
-    "dock_state": "",           # Arrangement of the dockable panels (base64 of QMainWindow.saveState); empty = default layout
+    "dock_layout": "",          # Arrangement of the dockable panels (base64 of QMainWindow.saveState). A new key on purpose: 0.2.2 and older could save floating group windows, which crash Qt when restored           # Arrangement of the dockable panels (base64 of QMainWindow.saveState); empty = default layout
 }
 
 

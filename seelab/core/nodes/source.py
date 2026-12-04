@@ -252,6 +252,9 @@ class ScreenSource(Node):
         return frame
 
     def close(self):
-        if self._sct is not None:
-            self._sct.close()
-        self._sct = None
+        sct, self._sct = self._sct, None
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:  # noqa: BLE001  mss keeps its handles per thread: closed from another thread than the one that grabbed, it cannot release them (the OS does at exit)
+                pass

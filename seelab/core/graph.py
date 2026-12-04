@@ -180,7 +180,10 @@ class Graph:
         with self.lock:
             self._source_cache.clear()
             for n in self.nodes.values():
-                n.close()
+                try:
+                    n.close()
+                except Exception:  # noqa: BLE001  one node failing to release its resource must not leave the camera or models of the others open
+                    pass
 
     # ---------- Fragments (copy / paste, custom modules) ----------
     def fragment(self, ids) -> dict:

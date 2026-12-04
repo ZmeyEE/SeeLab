@@ -287,6 +287,7 @@ class SwitchLanguageTest(UiBase):
     def test_switch_with_floating_closed_and_tabbed_panels_keeps_the_layout(self):
         from seelab.ui import main_window
         w = self.win
+        w.reset_layout()                                                 # an earlier test may have left a layout in the settings
         w.docks["canvas"].setFloating(True)
         w.docks["trend"].close()
         w.editor.tabifyDockWidget(w.docks["params"], w.docks["toolbox"])
@@ -295,7 +296,7 @@ class SwitchLanguageTest(UiBase):
         self.app.processEvents()
         new = main_window._KEEP[-1]
         self.assertIsNot(new, w)
-        self.assertTrue(new.docks["canvas"].isFloating())
+        self.assertFalse(new.docks["canvas"].isFloating())               # floating panels come back docked
         self.assertTrue(new.docks["trend"].isHidden())
         self.assertIn("1", new.btn_panels.text())                        # one panel is still counted as closed
         self.assertTrue(all(d.isHidden() for d in w.docks.values()))      # the old window's panels are gone, no orphan windows

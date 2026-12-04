@@ -354,15 +354,16 @@ class PanelLayoutTest(UiBase):
         self.assertEqual(set(self.win.docks), {"toolbox", "preview", "canvas", "params", "trend"})
         g = self.win.graph
         self.win.docks["canvas"].setFloating(True)
+        self.win.docks["trend"].close()
         self.win.close()                                                    # saves the arrangement
         self.win = MainWindow(g)
         self.win.ask_to_save = False
         self.win.show()
-        self.assertTrue(self.win.docks["canvas"].isFloating())
+        self.assertFalse(self.win.docks["canvas"].isFloating())            # floating panels come back docked (Qt restores them with a broken size)
         self.win.reset_layout()
         self.assertFalse(any(d.isFloating() for d in self.win.docks.values()))
         self.assertTrue(all(d.isVisible() for d in self.win.docks.values()))
-        appdata.set("dock_state", "")                                       # do not leak a floating layout into the other tests
+        appdata.set("dock_layout", "")                                       # do not leak a floating layout into the other tests
 
 
 class MissingPackCoverTest(UiBase):
@@ -393,6 +394,17 @@ class PanelWindowTest(UiBase):
         self.app.processEvents()
         self.assertFalse(w.empty_hint.isVisible())
         self.assertTrue(all(d.isVisible() for d in w.docks.values()))
+
+    def test_floating_panels_never_keep_the_program_running(self):
+        """A floating panel counted as an open window, so the program did not end when the main window was closed and the panels stayed on screen."""
+        from PyQt6.QtCore import Qt
+        d = self.win.docks["canvas"]
+        d.setFloating(True)
+        self.app.processEvents()
+        self.assertFalse(d.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
+        self.assertTrue(all(not x.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose) for x in self.win.docks.values()))
+        self.assertIsNone(self.win._dock_state() if self.win._group_windows() else None)       # no group window here: the state is saved normally
+        self.assertTrue(self.win._dock_state())
 
     def test_floating_panel_is_a_normal_window_that_windows_can_maximize(self):
         from PyQt6.QtCore import Qt

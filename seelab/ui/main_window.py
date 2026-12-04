@@ -33,7 +33,7 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import QByteArray, QPointF, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence
-from PyQt6.QtWidgets import (QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
+from PyQt6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
                              QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
 
 from ..core import appdata
@@ -70,6 +70,7 @@ MODEL_EXTS = {".pt", ".onnx", ".task", ".tflite", ".pth", ".safetensors"}
 LANG_MENU = "語言 / Language"                 # Both languages side by side, so it can be found whichever language is active
 LANG_NAMES = {"zh": "中文", "en": "English"}      # A language name is always written in that language itself
 _KEEP: list = []                                # Someone must hold a reference to the new window when switching language, otherwise it is garbage collected
+_GRAVE: list = []                               # Old windows that must not be destroyed (see MainWindow._rebuild_window); they stay hidden here
 HELP_TEXT = """流程畫布
   Ctrl+L / 整理按鈕         一鍵整理：自動排版（由左到右、減少交叉）；選兩個以上節點就只整理它們
   按兩下模組庫的節點        新增節點；若畫布上選著一個節點，會自動接在它後面
@@ -292,12 +293,17 @@ class MainWindow(QMainWindow):
             "params": self._make_dock("params", T("節點參數"), _scrolled(self.panel)),
             "trend": self._make_dock("trend", T("趨勢（最近 150 張：耗時、數量）"), self.trend),
         }
+        self._build_default_layout()
+        self._default_state = self.editor.saveState()              # what "reset layout" goes back to
         if not self._restore_dock_state():
             self.reset_layout()
         for dock in self.docks.values():
             dock.visibilityChanged.connect(lambda _v: self._update_empty_hint())
         self._build_panels_button()
         self._update_empty_hint()
+        self._group_timer = QTimer(self)
+        self._group_timer.timeout.connect(self._normalize_group_windows)
+        self._group_timer.start(400)
 
         root = QWidget()
         lay = QVBoxLayout(root)
@@ -309,6 +315,7 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(root, T("流程編輯"))
         self.tabs.addTab(self.center_plugins, T("擴充中心（功能包・模型・自訂模組）"))
         self.setCentralWidget(self.tabs)
+        self.tabs.currentChanged.connect(lambda _i: self._update_empty_hint())     # the panels' visibility signals are not sent while the other tab shows
         self._add_language_switch()
         self.canvas.quick_add_requested.connect(self._quick_add)
         self.canvas.notice.connect(lambda m: self.statusBar().showMessage(m, 5000))
@@ -350,6 +357,7 @@ class MainWindow(QMainWindow):
         d.setFeatures(QDockWidget.DockWidgetFeature.DockWidgetMovable | QDockWidget.DockWidgetFeature.DockWidgetFloatable
                       | QDockWidget.DockWidgetFeature.DockWidgetClosable)
         d.setAllowedAreas(Qt.DockWidgetArea.AllDockWidgetAreas)
+        d.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)   # a floating panel must not keep the program alive after the main window is closed
         d.topLevelChanged.connect(lambda floating, dock=d: self._on_dock_floating(dock, floating))
         return d
 
@@ -398,15 +406,52 @@ class MainWindow(QMainWindow):
             return
         flags = dock.windowFlags()
         if not dock.isFloating() or (flags & Qt.WindowType.WindowType_Mask) != Qt.WindowType.Tool:      # Tool is made of several bits, so compare the whole type
-            return
+            return                                                # not floating, or already a normal window
+        was_shown = not dock.isHidden()                            # a closed panel must stay closed
         geo = dock.geometry()
         dock.setWindowFlags((flags & ~Qt.WindowType.WindowType_Mask) | Qt.WindowType.Window | Qt.WindowType.WindowMinimizeButtonHint
                             | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowCloseButtonHint)
+        dock.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
         dock.setGeometry(geo)
-        dock.show()
+        if was_shown:
+            dock.show()
+
+    def _normalize_group_windows(self):
+        """Panels dropped onto each other while floating share one Qt window (a "dock widget group window"), which is a tool window too: no maximize box,
+        so Windows would not maximize it at the top edge either. Qt gives no signal when such a window appears, so a timer looks for them every 400 ms
+        (a cheap scan of the top-level windows) and gives them the normal-window style, once the mouse button is up."""
+        for win in self._group_windows():
+            win.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+            if ((win.windowFlags() & Qt.WindowType.WindowType_Mask) == Qt.WindowType.Tool
+                    and not (QGuiApplication.mouseButtons() & Qt.MouseButton.LeftButton)):
+                geo = win.geometry()
+                win.setWindowFlags((win.windowFlags() & ~Qt.WindowType.WindowType_Mask) | Qt.WindowType.Window | Qt.WindowType.WindowMinimizeButtonHint
+                                   | Qt.WindowType.WindowMaximizeButtonHint | Qt.WindowType.WindowCloseButtonHint)
+                win.setAttribute(Qt.WidgetAttribute.WA_QuitOnClose, False)
+                win.setGeometry(geo)
+                win.show()
 
     def reset_layout(self):
-        """Default arrangement: toolbox | (preview over canvas) | (parameters over trend). Also the "reset layout" menu item."""
+        """The "reset layout" button and menu item: go back to the default arrangement (see _build_default_layout).
+        It restores a state saved right after the default was built instead of taking the panels apart one by one: removing a panel that sits in a floating
+        group window (panels dropped onto each other) makes Qt abort the whole program."""
+        if self._group_windows():
+            self._reset_by_new_window()
+            return
+        for dock in self.docks.values():
+            dock.hide()
+        QApplication.processEvents()
+        state = getattr(self, "_default_state", None)
+        if state is not None and self.editor.restoreState(state):
+            for dock in self.docks.values():
+                dock.show()
+        else:
+            self._build_default_layout()
+        if hasattr(self, "btn_panels"):
+            self._update_empty_hint()
+
+    def _build_default_layout(self):
+        """Default arrangement: toolbox | (preview over canvas) | (parameters over trend)."""
         e, d = self.editor, self.docks
         for dock in d.values():
             dock.setFloating(False)
@@ -424,18 +469,41 @@ class MainWindow(QMainWindow):
 
     def _restore_dock_state(self, state: str | None = None) -> bool:
         """Restore the arrangement saved last time (or the one handed over by a language switch). False = nothing usable saved, use the default.
-        A floating panel whose screen is gone (second monitor unplugged) is docked again, otherwise it would be off-screen and unreachable."""
-        raw = appdata.get("dock_state") if state is None else state
+        Floating panels come back docked."""
+        raw = appdata.get("dock_layout") if state is None else state
         if not raw or not self.editor.restoreState(QByteArray.fromBase64(raw.encode("ascii"))):
             return False
-        screens = [sc.availableGeometry() for sc in QGuiApplication.screens()]
-        for dock in self.docks.values():
-            if dock.isFloating() and not any(sc.intersects(dock.frameGeometry()) for sc in screens):
+        for dock in self.docks.values():                          # Qt brings floating panels back with a broken size and no maximize box (and a panel
+            if dock.isFloating():                                  # saved on a monitor that is gone would be unreachable): they start docked, drag them out again
                 dock.setFloating(False)
         return True
 
-    def _dock_state(self) -> str:
+    def _dock_state(self) -> str | None:
+        """The arrangement as text, or None while panels share a floating group window: Qt aborts the whole program when such a state is restored
+        (or when a layout with a live group window is taken apart), so a layout with groups is never saved or handed over."""
+        if self._group_windows():
+            return None
         return bytes(self.editor.saveState().toBase64()).decode("ascii")
+
+    def _group_windows(self) -> list:
+        """The floating windows Qt makes when panels of THIS window are dropped onto each other (a "dock widget group window"); those of another
+        main window (the old one while the language is being switched) do not count."""
+        panels = list(self.docks.values()) if hasattr(self, "docks") else []
+        return [w for w in QApplication.topLevelWidgets()
+                if w.isVisible() and w.metaObject().className() == "QDockWidgetGroupWindow" and any(d.window() is w for d in panels)]
+
+    def _hide_plain_panels(self):
+        """Hide the panels that are docked or floating on their own when their window goes away. A panel inside a group window is left alone:
+        hiding it makes Qt abort later. Group windows and floating panels never keep the program running (WA_QuitOnClose off), so the program
+        still ends when the main window is closed."""
+        for dock in self.docks.values():
+            if dock.window().metaObject().className() != "QDockWidgetGroupWindow":
+                dock.hide()
+
+    def _reset_by_new_window(self):
+        """Reset the layout while panels are bound in a group window: do not touch the layout with Qt (it aborts), open a fresh window instead."""
+        appdata.set("dock_layout", "")
+        self._rebuild_window(keep_layout=False)
 
     # ---------- Menus ----------
     def _build_menus(self):
@@ -881,7 +949,10 @@ class MainWindow(QMainWindow):
             appdata.set("name_mode", lang)
         self._rebuild_window()
 
-    def _rebuild_window(self):
+    def _rebuild_window(self, keep_layout: bool = True):
+        old_groups = self._group_windows()
+        had_groups = bool(old_groups)
+        state = self._dock_state() if keep_layout else None          # None also when panels are bound in a group window: they come back in the saved layout
         self.stop()
         self.runner.wait()
         new = MainWindow(self.graph)
@@ -891,11 +962,11 @@ class MainWindow(QMainWindow):
         new.btn_freeze.setChecked(self.btn_freeze.isChecked())
         new.tabs.setCurrentIndex(self.tabs.currentIndex())
         new.restoreGeometry(self.saveGeometry())
-        new._restore_dock_state(self._dock_state())
+        if state:
+            new._restore_dock_state(state)
         new._update_title()
         new.show()
-        for dock in self.docks.values():                         # floating panels are windows of their own: take them away with the old window
-            dock.hide()
+        self._hide_plain_panels()                                 # floating panels are windows of their own: take them away with the old window
         if self.selected is not None and self.selected.id in self.graph.nodes:
             new.canvas.select_node(self.selected.id)
         _KEEP.append(new)
@@ -903,7 +974,12 @@ class MainWindow(QMainWindow):
             t.stop()
         self._switching = True                                  # When the old window closes, do not ask about unsaved changes and do not delete the autosave
         self.close()
-        self.deleteLater()
+        if had_groups:
+            _GRAVE.append(self)                                     # Qt aborts when a window that owns a group window is destroyed: keep it, hidden, until the program ends
+            for win in old_groups:                                  # the group window itself may be hidden (its panels must not be)
+                win.hide()
+        else:
+            self.deleteLater()
         _KEEP[:] = [w for w in _KEEP if w is new or w is not self]
         return new
 
@@ -1287,13 +1363,17 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         if getattr(self, "_switching", False):                # Language switch: the data was handed to the new window, only the cleanup is left here
+            self._hide_plain_panels()
             self.stop()
             super().closeEvent(e)
             return
         if not self._confirm_discard():
             e.ignore()
             return
-        appdata.set("dock_state", self._dock_state())          # Next start opens with the same arrangement
+        state = self._dock_state()
+        if state:
+            appdata.set("dock_layout", state)                  # Next start opens with the same arrangement
+        self._hide_plain_panels()
         self.stop()
         self.center_plugins.wait_idle()       # If something is still downloading or installing in the background, abort it first (the downloaded part is kept and can resume next time)
         self._remove_autosave()               # Reaching this point means a normal close (saved or discarded), so the autosave is no longer needed
