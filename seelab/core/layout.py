@@ -133,3 +133,65 @@ def apply_layout(graph, ids=None) -> int:
             moved += 1
         graph.nodes[nid].pos = pos
     return moved
+
+
+# ---------- Align and distribute the selected nodes without covering any node ----------
+def _box(n):
+    return (n.pos[0], n.pos[1], n.pos[0] + NODE_W, n.pos[1] + node_height(n))
+
+
+def _hit(a, b) -> bool:
+    """Two boxes cover each other (2 px of touching is allowed)."""
+    return a[0] < b[2] - 2 and b[0] < a[2] - 2 and a[1] < b[3] - 2 and b[1] < a[3] - 2
+
+
+def clear_overlaps(graph, ids, axis: str) -> None:
+    """Move the nodes in ids along axis ("x" = to the right, "y" = down) until none of them covers another node, selected or not.
+    Nodes are placed in order along the axis and jump just past whatever blocks them, so their order stays and nodes that are not in ids never move.
+    shortcut: a node only moves forward along the axis, so a crowded flow can push nodes far away; use arrange when that is not what you want."""
+    k = 0 if axis == "x" else 1
+    placed = [_box(n) for i, n in graph.nodes.items() if i not in ids]
+    for i in sorted(ids, key=lambda i: graph.nodes[i].pos[k]):
+        n = graph.nodes[i]
+        for _ in range(1000):
+            me = _box(n)
+            hit = next((b for b in placed if _hit(me, b)), None)
+            if hit is None:
+                break
+            n.pos = (hit[2] + X_GAP / 2, n.pos[1]) if k == 0 else (n.pos[0], hit[3] + Y_GAP)
+        placed.append(_box(n))
+
+
+def align_nodes(graph, ids, edge: str) -> None:
+    """Line the nodes up on the top edge ("top") or the left edge ("left") of the highest / leftmost one, then slide them apart along the line
+    (sideways for top, downwards for left) so they do not cover each other or a node that is not selected."""
+    nodes = [graph.nodes[i] for i in ids]
+    if edge == "top":
+        y = min(n.pos[1] for n in nodes)
+        for n in nodes:
+            n.pos = (n.pos[0], y)
+        clear_overlaps(graph, set(ids), "x")
+    else:
+        x = min(n.pos[0] for n in nodes)
+        for n in nodes:
+            n.pos = (x, n.pos[1])
+        clear_overlaps(graph, set(ids), "y")
+
+
+def distribute_nodes(graph, ids, axis: str) -> None:
+    """Make the gaps between neighbouring nodes equal (the gap between their edges, not between their corners), between the leftmost / topmost
+    edge and the rightmost / bottom-most edge of the selection. Where that span is too short for the nodes, the gap grows to a minimum of half a column
+    gap (so nothing overlaps). Afterwards nodes are slid clear of any node that is not selected."""
+    k = 0 if axis == "h" else 1
+    nodes = sorted((graph.nodes[i] for i in ids), key=lambda n: n.pos[k])
+    size = (lambda n: NODE_W) if k == 0 else node_height
+    lo = nodes[0].pos[k]
+    hi = max(n.pos[k] + size(n) for n in nodes)
+    total = sum(size(n) for n in nodes)
+    gap = max((hi - lo - total) / (len(nodes) - 1), (X_GAP if k == 0 else Y_GAP) / 2)
+    cur = lo
+    for n in nodes:
+        n.pos = (cur, n.pos[1]) if k == 0 else (n.pos[0], cur)
+        cur += size(n) + gap
+    clear_overlaps(graph, set(ids), "x" if k == 0 else "y")
+

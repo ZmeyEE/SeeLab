@@ -13,7 +13,7 @@ import math
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
 from PyQt6.QtGui import QBrush, QColor, QCursor, QFont, QFontMetrics, QPainter, QPainterPath, QPen, QTextOption
-from PyQt6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsScene,
+from PyQt6.QtWidgets import (QApplication, QGraphicsEllipseItem, QGraphicsItem, QGraphicsPathItem, QGraphicsPixmapItem, QGraphicsScene,
                              QMenu, QGraphicsTextItem, QGraphicsView, QStyle)
 
 from ..core import layout
@@ -21,7 +21,7 @@ from ..core.catalog import missing_requirements
 from ..core.graph import Graph
 from ..core.node import NODE_TYPES, TYPE_LABEL, compatible, title_of
 from ..plugins import catalog as plugin_catalog
-from . import theme
+from . import node_icons, theme
 from ..core.i18n import T
 
 BASE_METRICS = (250, 8, 28, 38, 22)      # node width, port radius, row height, header height, footer height at the default text size (12 pt)
@@ -84,13 +84,18 @@ class NodeItem(QGraphicsPathItem):
         strip.setPen(QPen(Qt.PenStyle.NoPen))
         strip.setZValue(-0.5)
 
+        icon_size = HEAD_H - 14                                    # the node's icon at the left of the title (see node_icons.py)
+        icon = QGraphicsPixmapItem(node_icons.pixmap_for(node.TYPE, icon_size, 2.0), self)
+        icon.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        icon.setPos(8, (HEAD_H - icon_size) / 2)
+        title_x = 8 + icon_size + 6
         full = title_of(type(node))
         font = theme.qfont(0.96, bold=True)
-        shown = QFontMetrics(font).elidedText(full, Qt.TextElideMode.ElideRight, int(NODE_W - 22))      # a long name ends in "..." instead of running out of the node
+        shown = QFontMetrics(font).elidedText(full, Qt.TextElideMode.ElideRight, int(NODE_W - 22 - icon_size - 6))      # a long name ends in "..." instead of running out of the node
         title = QGraphicsTextItem(shown, self)
         title.setDefaultTextColor(QColor(theme.TEXT))
         title.setFont(font)
-        title.setPos(8, (HEAD_H - title.boundingRect().height()) / 2)
+        title.setPos(title_x, (HEAD_H - title.boundingRect().height()) / 2)
         if shown != full:
             title.setToolTip(full)
         self.ms_label = QGraphicsTextItem("", self)
@@ -311,28 +316,20 @@ class GraphCanvas(QGraphicsView):
             self._edited()
 
     def align_selected(self, edge: str):
-        """Line up the selected nodes on their top edge ("top") or left edge ("left")."""
-        nodes = [self.graph.nodes[i] for i in self.selected_ids()]
-        if len(nodes) < 2:
+        """Line up the selected nodes on their top edge ("top") or left edge ("left"); they are then slid apart so none covers another node (see layout.align_nodes)."""
+        ids = self.selected_ids()
+        if len(ids) < 2:
             return
-        axis = 1 if edge == "top" else 0
-        target = min(n.pos[axis] for n in nodes)
-        for n in nodes:
-            n.pos = (n.pos[0], target) if axis == 1 else (target, n.pos[1])
+        layout.align_nodes(self.graph, ids, edge)
         self._edited()
 
     def distribute_selected(self, axis: str):
-        """Space the selected nodes evenly between the first and the last one, horizontally ("h") or vertically ("v")."""
-        nodes = [self.graph.nodes[i] for i in self.selected_ids()]
-        if len(nodes) < 3:
-            self.notice.emit(T("等距排列至少要選三個節點"))
+        """Equal gaps between the selected nodes, horizontally ("h") or vertically ("v"); never overlapping (see layout.distribute_nodes)."""
+        ids = self.selected_ids()
+        if len(ids) < 2:
+            self.notice.emit(T("等距排列至少要選兩個節點"))
             return
-        k = 0 if axis == "h" else 1
-        nodes.sort(key=lambda n: n.pos[k])
-        lo, hi = nodes[0].pos[k], nodes[-1].pos[k]
-        for i, n in enumerate(nodes):
-            v = lo + (hi - lo) * i / (len(nodes) - 1)
-            n.pos = (v, n.pos[1]) if k == 0 else (n.pos[0], v)
+        layout.distribute_nodes(self.graph, ids, axis)
         self._edited()
 
     def select_all(self):

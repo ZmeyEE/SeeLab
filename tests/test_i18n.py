@@ -296,7 +296,7 @@ class SwitchLanguageTest(UiBase):
         self.app.processEvents()
         new = main_window._KEEP[-1]
         self.assertIsNot(new, w)
-        self.assertFalse(new.docks["canvas"].isFloating())               # floating panels come back docked
+        self.assertTrue(new.docks["canvas"].isFloating())                # a panel that floats alone stays out of the window after the switch
         self.assertTrue(new.docks["trend"].isHidden())
         self.assertIn("1", new.btn_panels.text())                        # one panel is still counted as closed
         self.assertTrue(all(d.isHidden() for d in w.docks.values()))      # the old window's panels are gone, no orphan windows

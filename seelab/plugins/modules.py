@@ -156,10 +156,12 @@ def load_fragment(fname: str) -> dict:
 
 
 def delete_fragment(fname: str) -> None:
+    from . import icons
     try:
         os.remove(os.path.join(fragments_dir(), os.path.basename(fname)))
     except OSError:
         pass
+    icons.delete("fragment:" + fname)               # its icon goes with it
 
 
 def activate_site_packages() -> str:

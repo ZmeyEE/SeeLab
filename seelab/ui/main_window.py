@@ -25,16 +25,17 @@ Unsaved warning: compares "the JSON of the current flow" with "the JSON at the l
 Sampling mode: only available when a node with SAMPLE=True is selected; the preview then shows the "first input image" of that node,
 because masks, boxes and similar outputs no longer carry the original colors and content.
 """
+import atexit
 import json
 import os
 
 import cv2
 import numpy as np
 from PyQt6 import sip
-from PyQt6.QtCore import QByteArray, QPointF, QSize, Qt, QTimer
+from PyQt6.QtCore import QByteArray, QEvent, QObject, QPointF, QRect, QSize, Qt, QTimer
 from PyQt6.QtGui import QAction, QCursor, QGuiApplication, QKeySequence
-from PyQt6.QtWidgets import (QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QMainWindow, QMenu, QMessageBox,
-                             QPushButton, QScrollArea, QSpinBox, QTabWidget, QVBoxLayout, QWidget)
+from PyQt6.QtWidgets import (QAbstractSpinBox, QApplication, QComboBox, QDockWidget, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                             QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QTabWidget, QTextEdit, QVBoxLayout, QWidget)
 
 from ..core import appdata
 from ..core.export import boxes_csv, node_results
@@ -55,7 +56,10 @@ from .canvas import GraphCanvas
 from .history import History
 from .plugin_center import PluginCenter
 from .quickadd import FRAG_PREFIX, QuickAddPopup
+from .icon_editor import ModuleInfoDialog
 from .selection_bar import SelectionBar
+from . import node_icons
+from ..plugins import icons as icon_store
 from .preview import PreviewView
 from .property_panel import PropertyPanel
 from .toolbox import Toolbox
@@ -69,6 +73,55 @@ VIDEO_EXTS = {".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v"}
 MODEL_EXTS = {".pt", ".onnx", ".task", ".tflite", ".pth", ".safetensors"}
 LANG_MENU = "語言 / Language"                 # Both languages side by side, so it can be found whichever language is active
 LANG_NAMES = {"zh": "中文", "en": "English"}      # A language name is always written in that language itself
+class _UndoKeyRouter(QObject):
+    """Ctrl+Z / Ctrl+Y undo and redo the FLOW even while the keyboard focus is in an input box.
+
+    Why: a text box (the library search, a parameter's number box, the FPS box) claims Ctrl+Z for its own text undo before the menu shortcut gets a
+    chance, even when it has nothing to undo, so the flow could not be undone after editing a parameter. The box now keeps the key only when it has
+    typing of its own to undo (or redo); otherwise the key goes to the Edit menu as usual. Installed once on the application."""
+
+    @staticmethod
+    def _text_edit_of(w):
+        if isinstance(w, QAbstractSpinBox):
+            return w.lineEdit()
+        if isinstance(w, QComboBox):
+            return w.lineEdit()
+        return w
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.Type.ShortcutOverride and ev.modifiers() == Qt.KeyboardModifier.ControlModifier and ev.key() in (Qt.Key.Key_Z, Qt.Key.Key_Y):
+            w = self._text_edit_of(QApplication.focusWidget())
+            redo = ev.key() == Qt.Key.Key_Y
+            own = False
+            if isinstance(w, QLineEdit):
+                own = not w.isReadOnly() and (w.isRedoAvailable() if redo else w.isUndoAvailable())
+            elif isinstance(w, (QTextEdit, QPlainTextEdit)):
+                d = w.document()
+                own = not w.isReadOnly() and d is not None and (d.isRedoAvailable() if redo else d.isUndoAvailable())
+            if isinstance(w, (QLineEdit, QTextEdit, QPlainTextEdit)) and not own:
+                ev.ignore()                                   # the box must not claim the key: the shortcut of the Edit menu runs
+                return True
+        return False
+
+
+_UNDO_ROUTER: list = []                          # one router for the whole program (a list so that the module keeps a reference to it)
+
+
+def _install_undo_router():
+    app = QApplication.instance()
+    if app is not None and not _UNDO_ROUTER:
+        router = _UndoKeyRouter()                      # no parent: if the application owned it, both would delete it when the program exits (random crash at exit)
+        app.installEventFilter(router)
+        def _uninstall():                              # before Python tears everything down: a filter still installed on a dying application crashed at exit
+            try:
+                app.removeEventFilter(router)
+            except RuntimeError:                       # the application object is already gone
+                pass
+        app.aboutToQuit.connect(_uninstall)
+        atexit.register(_uninstall)
+        _UNDO_ROUTER.append(router)
+
+
 _KEEP: list = []                                # Someone must hold a reference to the new window when switching language, otherwise it is garbage collected
 _GRAVE: list = []                               # Old windows that must not be destroyed (see MainWindow._rebuild_window); they stay hidden here
 HELP_TEXT = """流程畫布
@@ -91,8 +144,9 @@ HELP_TEXT = """流程畫布
   游標移到影像上            狀態列顯示座標與 BGR／HSV／灰階值
 
 執行
-  F5                        執行流程
+  F5                        執行／停止（同一顆按鈕：沒在跑就執行，在跑就停止）
   Shift+F5                  停止
+  F6                        凍結／解除凍結畫面
   F10                       單步除錯（只跑一張影格）
   凍結畫面                  來源不再讀新畫面，沿用上一張；在同一張圖（或影片的某一幀）上調參用
 
@@ -157,6 +211,8 @@ class MainWindow(QMainWindow):
         avail = scr.availableGeometry() if scr is not None else None
         # 1440x900 would run off a 1366x768 laptop screen; leave room for the title bar and taskbar
         self.resize(min(1440, avail.width() - 20) if avail else 1440, min(900, avail.height() - 40) if avail else 900)
+        _install_undo_router()
+        self._restore_window_geometry()
         self.setWindowIcon(icons.app_icon())
         if layout_mod.overlaps(graph):                # the flow was laid out for narrower nodes (see _swap_graph)
             layout_mod.apply_layout(graph)
@@ -180,14 +236,12 @@ class MainWindow(QMainWindow):
         self.runner.finished.connect(self._on_runner_finished)
 
         # ----- Toolbar -----
-        self.btn_run = QPushButton(T("執行（F5）"))
+        self.btn_run = QPushButton(T("執行（F5）"))              # one button for both: it becomes "Stop" while the flow runs (see _update_buttons)
         self.btn_run.setObjectName("primary")
         self.btn_run.setToolTip(T("連續執行流程（F5）"))
         self.btn_step = QPushButton(T("單步（F10）"))
         self.btn_step.setToolTip(T("只跑一張影格（F10）"))
-        self.btn_stop = QPushButton(T("停止（Shift+F5）"))
-        self.btn_stop.setToolTip(T("停止執行並關閉相機（Shift+F5）"))
-        self.btn_freeze = QPushButton(T("凍結畫面"))
+        self.btn_freeze = QPushButton(T("凍結畫面（F6）"))
         self.btn_freeze.setCheckable(True)
         self.btn_freeze.setToolTip(T("來源不再讀新畫面，沿用上一張，方便在同一張圖上調參；解除後才能換來源檔案"))
         self.btn_freeze.toggled.connect(self._on_freeze_toggled)
@@ -197,14 +251,15 @@ class MainWindow(QMainWindow):
         self.btn_sample = QPushButton(T("取樣（框選目標）"))
         self.btn_sample.setCheckable(True)
         self.btn_sample.setEnabled(False)
-        self.btn_run.clicked.connect(self.run)
+        self.btn_run.clicked.connect(self.toggle_run)
         self.btn_step.clicked.connect(self.step)
-        self.btn_stop.clicked.connect(self.stop)
         self.btn_sample.toggled.connect(self._on_sample_toggled)
-        for b, name in ((self.btn_run, "play"), (self.btn_step, "step"), (self.btn_stop, "stop"), (self.btn_freeze, "freeze"),
+        isz = theme.px(20)
+        self._icon_play = icons.icon("play", theme.ON_ACCENT, theme.MUTED, isz)       # the run button shows one of these two
+        self._icon_stop = icons.icon("stop", theme.TEXT, theme.MUTED, isz)
+        for b, name in ((self.btn_run, "play"), (self.btn_step, "step"), (self.btn_freeze, "freeze"),
                         (self.btn_arrange, "arrange"), (self.btn_sample, "sample")):
             primary = b is self.btn_run
-            isz = theme.px(20)
             b.setIcon(icons.icon(name, theme.ON_ACCENT if primary else theme.TEXT, theme.MUTED, isz))
             b.setIconSize(QSize(isz, isz))
             b.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -218,7 +273,7 @@ class MainWindow(QMainWindow):
         bar = QHBoxLayout()
         bar.setSpacing(8)
         bar.setContentsMargins(6, 8, 6, 4)
-        for b in (self.btn_run, self.btn_step, self.btn_stop, self.btn_freeze, self.btn_arrange, self.btn_sample):
+        for b in (self.btn_run, self.btn_step, self.btn_freeze, self.btn_arrange, self.btn_sample):
             bar.addWidget(b)
         lbl_fps = QLabel(T("速度上限："))
         lbl_fps.setStyleSheet(f"color: {theme.MUTED};")
@@ -238,6 +293,7 @@ class MainWindow(QMainWindow):
         self.view_combo = QComboBox()
         self.view_combo.currentIndexChanged.connect(lambda _i: self._refresh_preview())
         self.toolbox.add_requested.connect(self._add_from_toolbox)
+        self.toolbox.icons_changed.connect(lambda: self.canvas.rebuild())      # nodes on the canvas show the new icon
         self.preview.roi_selected.connect(self._on_roi)
         self.preview.hover_info.connect(lambda s: self.lbl_hover.setText(s))
         self.panel.param_changed.connect(self._on_param_changed)
@@ -295,7 +351,8 @@ class MainWindow(QMainWindow):
         }
         self._build_default_layout()
         self._default_state = self.editor.saveState()              # what "reset layout" goes back to
-        if not self._restore_dock_state():
+        snap = self._saved_snapshot()
+        if not (snap and self._apply_snapshot(snap)):
             self.reset_layout()
         for dock in self.docks.values():
             dock.visibilityChanged.connect(lambda _v: self._update_empty_hint())
@@ -467,23 +524,103 @@ class MainWindow(QMainWindow):
         e.resizeDocks([d["preview"], d["canvas"]], [470, 430], Qt.Orientation.Vertical)   # the canvas needs room too: bigger text makes its nodes bigger
         e.resizeDocks([d["params"], d["trend"]], [620, 200], Qt.Orientation.Vertical)
 
-    def _restore_dock_state(self, state: str | None = None) -> bool:
-        """Restore the arrangement saved last time (or the one handed over by a language switch). False = nothing usable saved, use the default.
-        Floating panels come back docked."""
-        raw = appdata.get("dock_layout") if state is None else state
+    # ---------- Remembering the window and the panels (size, position, floating and bound windows) ----------
+    @staticmethod
+    def _memory_on() -> bool:
+        """The tests switch the memory off (SEELAB_NO_LAYOUT_MEMORY) so that windows they close do not leave their layout to the next test."""
+        return not os.environ.get("SEELAB_NO_LAYOUT_MEMORY")
+
+    def _restore_window_geometry(self):
+        """Put the main window back where it was (size, position, maximized). restoreGeometry itself moves a window that would be off every screen."""
+        raw = appdata.get("window_geometry")
+        if raw and self._memory_on():
+            self.restoreGeometry(QByteArray.fromBase64(raw.encode("ascii")))
+
+    def _saved_snapshot(self) -> dict | None:
+        """The panel arrangement saved when the program was closed last time, or None when there is none. It is ignored without a saved window
+        size: the panel sizes in it belong to the window they were saved in, and in a window of another size the panels come out squashed flat."""
+        state = appdata.get("dock_layout")
+        if not state or not appdata.get("window_geometry") or not self._memory_on():
+            return None
+        extra = appdata.get("panel_windows")
+        extra = extra if isinstance(extra, dict) else {}
+        return {"state": state, "floats": extra.get("floats", {}), "groups": extra.get("groups", [])}
+
+    def _snapshot(self) -> dict:
+        """The panel arrangement as plain data: Qt's layout state (docked panels, tab order, sizes and the windows of bound panels) plus what Qt does not
+        bring back well on its own, the position and size of each panel that floats alone. Used when the program closes and when the window is rebuilt
+        for a language switch."""
+        floats = {}
+        for name, dock in self.docks.items():
+            if dock.isFloating() and dock.window() is dock:                    # floating alone (a panel inside a group window reports not floating)
+                g = dock.normalGeometry() if dock.isVisible() else dock.geometry()
+                floats[name] = {"geo": [g.x(), g.y(), g.width(), g.height()], "max": dock.isMaximized(), "shown": not dock.isHidden()}
+        groups = [{"members": sorted(n for n, d in self.docks.items() if d.window() is win), "max": win.isMaximized()}
+                  for win in self._group_windows()]
+        return {"state": bytes(self.editor.saveState().toBase64()).decode("ascii"), "floats": floats, "groups": groups}
+
+    def _remember_layout(self):
+        """Write the window size and the panel arrangement to the settings file (called when the program closes)."""
+        if not self._memory_on():
+            return
+        snap = self._snapshot()
+        appdata.set("dock_layout", snap["state"])
+        appdata.set("panel_windows", {"floats": snap["floats"], "groups": snap["groups"]})
+        appdata.set("window_geometry", bytes(self.saveGeometry().toBase64()).decode("ascii"))
+
+    @staticmethod
+    def _on_screen(r: QRect) -> QRect:
+        """r moved onto a screen when its title bar would not be reachable (a monitor that is gone, or a smaller resolution)."""
+        strip = QRect(r.x(), r.y(), r.width(), 30)
+        screens = QGuiApplication.screens()
+        if any(sc.availableGeometry().intersected(strip).width() >= 80 for sc in screens):
+            return r
+        prim = QGuiApplication.primaryScreen()
+        avail = prim.availableGeometry() if prim is not None else QRect(0, 0, 1280, 720)
+        w, h = min(r.width(), avail.width() - 80), min(r.height(), avail.height() - 80)
+        return QRect(avail.x() + 40, avail.y() + 40, max(w, 200), max(h, 150))
+
+    def _apply_snapshot(self, snap: dict) -> bool:
+        """Bring the saved arrangement back. False = nothing usable, use the default layout.
+        Panels that floated alone are docked first (Qt restores them with a broken size) and then floated again at their saved place. Bound panels
+        come back in their group window from Qt's own state: Qt can restore those into a fresh window safely (it only aborts when a layout is restored
+        into a window that already has live group windows, which is why reset_layout opens a new window then)."""
+        raw = snap.get("state")
         if not raw or not self.editor.restoreState(QByteArray.fromBase64(raw.encode("ascii"))):
             return False
-        for dock in self.docks.values():                          # Qt brings floating panels back with a broken size and no maximize box (and a panel
-            if dock.isFloating():                                  # saved on a monitor that is gone would be unreachable): they start docked, drag them out again
+        for dock in self.docks.values():
+            if dock.isFloating():
                 dock.setFloating(False)
+        for name, rec in (snap.get("floats") or {}).items():
+            dock = self.docks.get(name)
+            try:
+                x, y, w, h = (int(v) for v in rec["geo"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if dock is None or w < 80 or h < 60:
+                continue
+            dock.setFloating(True)
+            dock.setGeometry(self._on_screen(QRect(x, y, w, h)))
+            self._as_normal_window(dock)
+            if rec.get("max"):
+                dock.showMaximized()
+            if not rec.get("shown", True):
+                dock.hide()
+        self._pending_groups = snap.get("groups") or []
+        QTimer.singleShot(150, self._finish_groups)
         return True
 
-    def _dock_state(self) -> str | None:
-        """The arrangement as text, or None while panels share a floating group window: Qt aborts the whole program when such a state is restored
-        (or when a layout with a live group window is taken apart), so a layout with groups is never saved or handed over."""
-        if self._group_windows():
-            return None
-        return bytes(self.editor.saveState().toBase64()).decode("ascii")
+    def _finish_groups(self):
+        """Once the window is up: give the restored group windows the normal-window style, put them on a screen, and maximize those that were maximized."""
+        if sip.isdeleted(self):
+            return
+        self._normalize_group_windows()
+        for win in self._group_windows():
+            win.setGeometry(self._on_screen(win.geometry()))
+            members = sorted(n for n, d in self.docks.items() if d.window() is win)
+            if any(g.get("max") and sorted(g.get("members", [])) == members for g in getattr(self, "_pending_groups", [])):
+                win.showMaximized()
+        self._pending_groups = []
 
     def _group_windows(self) -> list:
         """The floating windows Qt makes when panels of THIS window are dropped onto each other (a "dock widget group window"); those of another
@@ -503,6 +640,7 @@ class MainWindow(QMainWindow):
     def _reset_by_new_window(self):
         """Reset the layout while panels are bound in a group window: do not touch the layout with Qt (it aborts), open a fresh window instead."""
         appdata.set("dock_layout", "")
+        appdata.set("panel_windows", {})
         self._rebuild_window(keep_layout=False)
 
     # ---------- Menus ----------
@@ -556,9 +694,13 @@ class MainWindow(QMainWindow):
             a.setToolTip(T(tip))
 
         m = mb.addMenu(T("執行"))
-        act(m, T("執行流程"), self.run, "F5")
+        act(m, T("執行／停止"), self.toggle_run, "F5")
         act(m, T("停止"), self.stop, "Shift+F5")
         act(m, T("單步除錯"), self.step, "F10")
+        self.act_freeze = act(m, T("凍結畫面"), self.btn_freeze.toggle, "F6")
+        self.act_freeze.setCheckable(True)
+        self.act_freeze.setChecked(self.btn_freeze.isChecked())
+        self.btn_freeze.toggled.connect(self.act_freeze.setChecked)                  # menu check mark and button stay in step
         act(m, T("上一張圖片（資料夾來源）"), lambda: self.browse_folder(-1), "[")
         act(m, T("下一張圖片（資料夾來源）"), lambda: self.browse_folder(1), "]")
 
@@ -624,6 +766,13 @@ class MainWindow(QMainWindow):
     def stop(self):
         self.runner.stop_run()
         self._update_buttons()
+
+    def toggle_run(self):
+        """F5 and the run button: start the continuous run, or stop it when it is already running."""
+        if self.runner.isRunning():
+            self.stop()
+        else:
+            self.run()
 
     def about_text(self) -> str:
         """Version and folder facts a bug report needs; the dialog offers to copy them."""
@@ -691,9 +840,13 @@ class MainWindow(QMainWindow):
 
     def _update_buttons(self):
         running = self.runner.isRunning()
-        self.btn_run.setEnabled(not running)
+        self.btn_run.setText(T("停止（F5）") if running else T("執行（F5）"))
+        self.btn_run.setToolTip(T("停止執行並關閉相機（F5，Shift+F5 也可以）") if running else T("連續執行流程（F5）"))
+        self.btn_run.setIcon(self._icon_stop if running else self._icon_play)
+        self.btn_run.setObjectName("" if running else "primary")                 # accent color only for "run"
+        self.btn_run.style().unpolish(self.btn_run)
+        self.btn_run.style().polish(self.btn_run)
         self.btn_step.setEnabled(not running)
-        self.btn_stop.setEnabled(running)
 
     # ---------- Showing results ----------
     def _on_result(self, res: RunResult):
@@ -862,15 +1015,22 @@ class MainWindow(QMainWindow):
         if not name:
             return None
         fname = modules.save_fragment(name, self.graph.fragment(ids))
+        rows, self._pending_icon = getattr(self, "_pending_icon", None), None
+        if rows:
+            icon_store.save("fragment:" + fname, rows)                  # the icon painted in the dialog (none = the puzzle piece)
+            node_icons.clear_cache()
         self.toolbox.refresh()
         self.center_plugins.refresh_custom()
         self.statusBar().showMessage(T("已存成自訂模組「{0}」，在模組庫的「自訂模組」分類裡", name), 6000)
         return fname
 
     def _ask_module_name(self) -> str:
-        from PyQt6.QtWidgets import QInputDialog
-        text, ok = QInputDialog.getText(self, T("存成自訂模組"), T("模組名稱："))
-        return text.strip() if ok else ""
+        """The name (and, kept in self._pending_icon, the icon rows) from the "save as custom module" dialog; "" when cancelled."""
+        dlg = ModuleInfoDialog(self)
+        if not dlg.exec():
+            return ""
+        self._pending_icon = dlg.rows
+        return dlg.edit.text().strip()
 
     def set_name_mode(self, mode: str):
         """Switch node name display (Chinese / English / bilingual); applied at once to the toolbox, canvas and parameter panel and saved to settings."""
@@ -952,7 +1112,9 @@ class MainWindow(QMainWindow):
     def _rebuild_window(self, keep_layout: bool = True):
         old_groups = self._group_windows()
         had_groups = bool(old_groups)
-        state = self._dock_state() if keep_layout else None          # None also when panels are bound in a group window: they come back in the saved layout
+        # With bound panels (a live group window) the layout is not handed over: restoring it while the old group window still exists makes Qt crash
+        # (access violation). The new window then opens with the default layout and the panels come out of their group. The next start still restores them.
+        snap = self._snapshot() if keep_layout and not old_groups else None
         self.stop()
         self.runner.wait()
         new = MainWindow(self.graph)
@@ -962,8 +1124,8 @@ class MainWindow(QMainWindow):
         new.btn_freeze.setChecked(self.btn_freeze.isChecked())
         new.tabs.setCurrentIndex(self.tabs.currentIndex())
         new.restoreGeometry(self.saveGeometry())
-        if state:
-            new._restore_dock_state(state)
+        if snap:
+            new._apply_snapshot(snap)
         new._update_title()
         new.show()
         self._hide_plain_panels()                                 # floating panels are windows of their own: take them away with the old window
@@ -1370,9 +1532,7 @@ class MainWindow(QMainWindow):
         if not self._confirm_discard():
             e.ignore()
             return
-        state = self._dock_state()
-        if state:
-            appdata.set("dock_layout", state)                  # Next start opens with the same arrangement
+        self._remember_layout()                                # Next start opens with the same window size, position and panel arrangement
         self._hide_plain_panels()
         self.stop()
         self.center_plugins.wait_idle()       # If something is still downloading or installing in the background, abort it first (the downloaded part is kept and can resume next time)

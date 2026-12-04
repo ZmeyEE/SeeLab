@@ -1,7 +1,8 @@
 """Quick-action bar: a small floating icon toolbar over the flow canvas, shown while two or more nodes are selected.
 
 Why: wiring and tidying several nodes used to mean dragging every wire by hand. Select the nodes (Ctrl+click, or drag a rectangle) and the bar offers
-what you usually want next. Every action is one icon; hover it to see the name, the key and what it does.
+what you usually want next. Every action is one icon; hover it to see the name, the key and what it does (a small help box drawn by the bar itself,
+not Qt's tooltip: that one is not shown when the window is not the active one, e.g. a floating canvas panel, and it waits a moment).
 
     Daisy chain / Star     connect the selected nodes one after another in the order they were selected / the first one feeds all the others
     Disconnect, Disable, Duplicate, Delete, Save as custom module
@@ -16,7 +17,9 @@ the flow, and it keeps itself on its edge when the canvas is resized.
 
 Icons are drawn with QPainter (no image files), so they follow the theme colors and any screen scale.
 """
-from PyQt6.QtCore import QEvent, QObject, QPointF, QRectF, Qt
+import html
+
+from PyQt6.QtCore import QEvent, QObject, QPoint, QPointF, QRect, QRectF, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen
 from PyQt6.QtWidgets import QBoxLayout, QFrame, QLabel, QPushButton, QWidget
 
@@ -192,6 +195,7 @@ class SelectionBar(QFrame):
             f"QPushButton#selbtn:hover {{ background-color: {t['accent_soft']}; }}"
             f"QPushButton#selbtn:disabled {{ background: transparent; }}"
             f"QLabel#selcount {{ color: {t['muted']}; background: transparent; }}")
+        self._muted = t["muted"]
         c = canvas
         self.entries = [
             ("chain", T("串接（依選取順序）"), "C", T("依選取的先後順序一個接一個：第一個 → 第二個 → 第三個…"), 2, c.chain_selected),
@@ -201,15 +205,27 @@ class SelectionBar(QFrame):
             ("copy", T("複製"), "Ctrl+D", T("複製選取的節點（含參數，不含連線）"), 1, c.duplicate_selected),
             ("delete", T("刪除"), "Del", T("刪除選取的節點與它們的連線"), 1, c.delete_selected),
         ] + list(extra_actions or []) + [
-            ("align_top", T("對齊上緣"), "Alt+T", T("選取的節點頂端對齊"), 2, lambda: c.align_selected("top")),
-            ("align_left", T("對齊左緣"), "Alt+L", T("選取的節點左邊對齊"), 2, lambda: c.align_selected("left")),
-            ("dist_h", T("水平等距"), "Alt+H", T("在最左與最右的節點之間，左右等距排開（至少三個）"), 3, lambda: c.distribute_selected("h")),
-            ("dist_v", T("垂直等距"), "Alt+V", T("在最上與最下的節點之間，上下等距排開（至少三個）"), 3, lambda: c.distribute_selected("v")),
+            ("align_top", T("對齊上緣"), "Alt+T", T("選取的節點頂端對齊；會互相錯開，不會疊在一起"), 2, lambda: c.align_selected("top")),
+            ("align_left", T("對齊左緣"), "Alt+L", T("選取的節點左邊對齊；會上下錯開，不會疊在一起"), 2, lambda: c.align_selected("left")),
+            ("dist_h", T("水平等距"), "Alt+H", T("讓選取的節點左右排開，節點之間的空隙一樣大，不會重疊"), 2, lambda: c.distribute_selected("h")),
+            ("dist_v", T("垂直等距"), "Alt+V", T("讓選取的節點上下排開，節點之間的空隙一樣大，不會重疊"), 2, lambda: c.distribute_selected("v")),
         ]
         self.grip = Grip(self)
+        self.grip.help_text = ""
         self.count = QLabel("")
         self.count.setObjectName("selcount")
         self.count.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.count.help_text = ""
+        self.grip.installEventFilter(self)
+        self.count.installEventFilter(self)
+        self.help = QLabel(canvas)                                    # the hover help box: a child of the canvas, so it floats over the flow
+        self.help.setObjectName("selhelp")
+        self.help.setWordWrap(True)
+        self.help.setTextFormat(Qt.TextFormat.RichText)
+        self.help.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)      # it must never take the hover away from the button under it
+        self.help.setStyleSheet(f"QLabel#selhelp {{ background-color: {t['surface']}; color: {t['text']}; border: 1px solid {t['border_strong']};"
+                                f" border-radius: 8px; padding: {theme.px(6)}px {theme.px(10)}px; }}")
+        self.help.hide()
         self.lay = QBoxLayout(QBoxLayout.Direction.TopToBottom, self)
         self.lay.setContentsMargins(5, 5, 5, 5)
         self.lay.setSpacing(2)
@@ -219,7 +235,9 @@ class SelectionBar(QFrame):
         for icon, label, key, tip, need, fn in self.entries:
             b = IconButton(icon)
             need_note = T("（至少要選 {0} 個節點）", need) if need > 1 else ""
-            b.setToolTip(f"{label}  [{key}]" + chr(10) + tip + (chr(10) + need_note if need_note else ""))
+            b.help_text = (f"<b>{html.escape(label)}</b>  <span style='color:{self._muted}'>[{html.escape(key)}]</span><br>{html.escape(tip)}"
+                           + (f"<br><span style='color:{self._muted}'>{html.escape(need_note)}</span>" if need_note else ""))
+            b.installEventFilter(self)
             b.clicked.connect(lambda _checked=False, f=fn: f())
             self.lay.addWidget(b)
             self.buttons.append((b, need))
@@ -237,8 +255,8 @@ class SelectionBar(QFrame):
         """Show the bar for two or more selected nodes; grey out what needs more nodes than are selected."""
         n = len(ids)
         self.count.setText(str(n))
-        self.grip.setToolTip(T("已選 {0} 個節點", n) + "\n" + T("拖曳這裡，可以把工具列貼到上下左右任一邊"))
-        self.count.setToolTip(self.grip.toolTip())
+        note = f"<b>{html.escape(T('已選 {0} 個節點', n))}</b><br>{html.escape(T('拖曳這裡，可以把工具列貼到上下左右任一邊'))}"
+        self.grip.help_text = self.count.help_text = note
         for b, need in self.buttons:
             b.setEnabled(n >= need)
         self.setVisible(n >= 2)
@@ -281,6 +299,7 @@ class SelectionBar(QFrame):
     # ---------- dragging (called by the grip) ----------
     def begin_drag(self):
         self._dragging = True
+        self.help.hide()
         self.raise_()
 
     def drag_to(self, top_left):
@@ -302,7 +321,42 @@ class SelectionBar(QFrame):
         appdata.set("selbar_place", {"edge": self.edge, "pos": round(self.frac, 3)})
         self.reposition()
 
+    # ---------- hover help ----------
+    def show_help(self, w: QWidget):
+        """Show the help box for widget w on the side of the bar that faces the middle of the canvas, clamped inside the canvas."""
+        text = getattr(w, "help_text", "")
+        if not text:
+            return
+        h = self.help
+        h.setText(text)
+        h.setFixedWidth(min(theme.px(340), max(theme.px(160), h.sizeHint().width())))
+        h.setFixedHeight(h.heightForWidth(h.width()))
+        wr = QRect(w.mapTo(self.canvas, QPoint(0, 0)), w.size())
+        gap = 8
+        if self.edge == "left":
+            x, y = wr.right() + gap, wr.center().y() - h.height() // 2
+        elif self.edge == "right":
+            x, y = wr.left() - gap - h.width(), wr.center().y() - h.height() // 2
+        elif self.edge == "top":
+            x, y = wr.center().x() - h.width() // 2, wr.bottom() + gap
+        else:
+            x, y = wr.center().x() - h.width() // 2, wr.top() - gap - h.height()
+        x = min(max(x, 4), max(self.canvas.width() - h.width() - 4, 4))
+        y = min(max(y, 4), max(self.canvas.height() - h.height() - 4, 4))
+        h.move(x, y)
+        h.show()
+        h.raise_()
+
     def eventFilter(self, obj: QObject, event) -> bool:
-        if obj is self.canvas and event.type() == QEvent.Type.Resize and self.isVisible():
+        t = event.type()
+        if obj is self.canvas and t == QEvent.Type.Resize and self.isVisible():
             self.reposition()
+        elif t == QEvent.Type.Enter and hasattr(obj, "help_text") and not self._dragging:
+            self.show_help(obj)
+        elif t in (QEvent.Type.Leave, QEvent.Type.MouseButtonPress, QEvent.Type.Hide) and hasattr(obj, "help_text"):
+            self.help.hide()
         return False
+
+    def hideEvent(self, ev):
+        self.help.hide()
+        super().hideEvent(ev)

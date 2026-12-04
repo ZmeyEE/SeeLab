@@ -22,6 +22,9 @@ DEFAULTS = {
     "recent_files": [],         # Recently opened projects (at most 10)
     "last_dir": "",             # The folder of the last file chosen; the next file dialog starts there
     "selbar_place": {},         # Where the quick-action bar sits: {"edge": left/right/top/bottom, "pos": 0..1 along that edge}; empty = left edge, centered
+    "favorites": [],            # Starred nodes, shown first in the library and the quick-add search: node TYPE strings or "fragment:<file name>"
+    "window_geometry": "",      # Size, position and maximized state of the main window (base64 of QMainWindow.saveGeometry)
+    "panel_windows": {},        # {"floats": {panel: {geo, max, shown}}, "groups": [{members, max}]}: panels floating alone and panels bound in one window
     "dock_layout": "",          # Arrangement of the dockable panels (base64 of QMainWindow.saveState). A new key on purpose: 0.2.2 and older could save floating group windows, which crash Qt when restored           # Arrangement of the dockable panels (base64 of QMainWindow.saveState); empty = default layout
 }
 

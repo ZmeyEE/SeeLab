@@ -202,6 +202,84 @@ class QuickAddTest(UiBase):
         QTest.keyClick(p.edit, Qt.Key.Key_Return)
         self.assertEqual(p.chosen, p.list.currentItem().data(Qt.ItemDataRole.UserRole))
 
+    def test_popup_is_an_ordinary_window_so_the_input_method_can_switch(self):
+        """Qt.Popup windows cannot switch input methods on Windows (Chinese could not be typed), so the search box must not use it."""
+        from PyQt6.QtCore import Qt, QPoint, QPointF, QEvent
+        from PyQt6.QtGui import QMouseEvent
+        from seelab.ui.quickadd import QuickAddPopup
+        p = QuickAddPopup(self.win)
+        self.assertNotEqual(p.windowFlags() & Qt.WindowType.WindowType_Mask, Qt.WindowType.Popup)
+        p.show()
+        self.assertTrue(p.isVisible())
+        press = lambda: QMouseEvent(QEvent.Type.MouseButtonPress, QPointF(5, 5), QPointF(5, 5), Qt.MouseButton.LeftButton,
+                                    Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier)
+        self.app.sendEvent(p.list.viewport(), press())
+        self.assertTrue(p.isVisible())                                               # a click inside keeps it open
+        self.app.sendEvent(self.cv.viewport(), press())                              # a click on the canvas behind it
+        self.assertFalse(p.isVisible())                                              # closes it, as a popup would
+        self.assertIsNone(p.chosen)
+
+    def test_pick_returns_the_chosen_type_and_none_when_cancelled(self):
+        from PyQt6.QtCore import QPoint, QTimer, Qt
+        from PyQt6.QtTest import QTest
+        from PyQt6.QtWidgets import QApplication
+        from seelab.ui.quickadd import QuickAddPopup
+
+        def popup():
+            return next(w for w in QApplication.topLevelWidgets() if isinstance(w, QuickAddPopup) and w.isVisible())
+        QTimer.singleShot(50, lambda: (popup().edit.setText("canny"), QTest.keyClick(popup().edit, Qt.Key.Key_Return)))
+        self.assertEqual(QuickAddPopup.pick(self.win, QPoint(100, 100)), "canny")
+        QTimer.singleShot(50, lambda: QTest.keyClick(popup().edit, Qt.Key.Key_Escape))
+        self.assertIsNone(QuickAddPopup.pick(self.win, QPoint(100, 100)))
+
+    def test_star_makes_a_favourite_that_comes_first_in_quick_add_and_in_the_library(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from seelab.core import appdata
+        from seelab.ui import favorites
+        from seelab.ui.quickadd import QuickAddPopup
+        appdata.set("favorites", [])
+        p = QuickAddPopup(self.win)
+        p.show()
+        self.app.processEvents()
+        row = next(i for i in range(p.list.count()) if p.list.item(i).data(Qt.ItemDataRole.UserRole) == "canny")
+        self.assertGreater(row, 0)
+        rect = p.list.visualItemRect(p.list.item(row))
+        QTest.mouseClick(p.list.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(rect.left() + favorites.STAR_W // 2, rect.center().y()))
+        self.assertEqual(favorites.items(), ["canny"])                                # the click on the star only starred it ...
+        self.assertTrue(p.isVisible())                                                  # ... it did not choose the row
+        self.assertIsNone(p.chosen)
+        self.assertEqual(p.list.item(0).data(Qt.ItemDataRole.UserRole), "canny")        # and the favourite is now the first row
+        p.refill("blur")
+        self.assertNotEqual(p.list.item(0).data(Qt.ItemDataRole.UserRole), "canny")     # a favourite that does not match the search stays out
+        p.close()
+        tb = self.win.toolbox
+        top = tb.tree.topLevelItem(0)
+        self.assertIn("★", top.text(0))                                                 # the favourites group is the first row of the library
+        self.assertEqual(top.child(0).data(0, Qt.ItemDataRole.UserRole), "canny")
+        self.assertTrue(top.isExpanded())
+        favorites.toggle("canny")                                                       # unstar: the group disappears
+        self.assertNotIn("★", tb.tree.topLevelItem(0).text(0))
+        appdata.set("favorites", [])
+
+    def test_star_in_the_library_toggles_without_adding_a_node(self):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from seelab.core import appdata
+        from seelab.ui import favorites
+        appdata.set("favorites", [])
+        tb = self.win.toolbox
+        tb.search_box.setText("canny")
+        self.app.processEvents()
+        item = tb.tree.topLevelItem(0).child(0)
+        self.assertEqual(item.data(0, Qt.ItemDataRole.UserRole), "canny")
+        n = len(self.win.graph.nodes)
+        rect = tb.tree.visualItemRect(item)
+        QTest.mouseClick(tb.tree.viewport(), Qt.MouseButton.LeftButton, pos=QPoint(rect.left() + favorites.STAR_W // 2, rect.center().y()))
+        self.assertEqual(favorites.items(), ["canny"])
+        self.assertEqual(len(self.win.graph.nodes), n)
+        appdata.set("favorites", [])
+
     def test_quick_add_places_node_at_click_position_and_ctrl_space_autoconnects(self):
         from PyQt6.QtCore import QPointF
         self.win._pick_node = lambda _pos: "invert"
@@ -296,16 +374,17 @@ class ShortcutTest(UiBase):
     def test_run_and_stop_have_separate_shortcuts_and_button_labels(self):
         from PyQt6.QtGui import QAction
         acts = {a.text(): a.shortcut().toString() for a in self.win.findChildren(QAction) if a.shortcut().toString()}
-        self.assertEqual(acts["執行流程"], "F5")
+        self.assertEqual(acts["執行／停止"], "F5")
         self.assertEqual(acts["停止"], "Shift+F5")
         self.assertEqual(acts["單步除錯"], "F10")
         self.assertIn("F5", self.win.btn_run.text())
-        self.assertIn("Shift+F5", self.win.btn_stop.text())
+        self.assertEqual(acts["凍結畫面"], "F6")
+        self.assertFalse(hasattr(self.win, "btn_stop"))                         # run and stop are one button
 
     def test_run_then_stop_via_actions(self):
         import time
         acts = {a.text(): a for a in self.win.findChildren(__import__("PyQt6.QtGui", fromlist=["QAction"]).QAction)}
-        acts["執行流程"].trigger()
+        acts["執行／停止"].trigger()
         t = time.time()
         while time.time() - t < 0.4:
             self.app.processEvents(); time.sleep(0.01)
@@ -313,6 +392,38 @@ class ShortcutTest(UiBase):
         acts["停止"].trigger()
         self.app.processEvents()
         self.assertFalse(self.win.runner.isRunning())
+
+    def test_one_button_runs_and_stops(self):
+        """F5 and the toolbar button are the same toggle: the button reads "Stop" while the flow runs and "Run" again afterwards."""
+        import time
+        btn = self.win.btn_run
+        self.assertIn("F5", btn.text())
+        idle_text = btn.text()
+        btn.click()
+        t = time.time()
+        while time.time() - t < 0.4:
+            self.app.processEvents(); time.sleep(0.01)
+        self.assertTrue(self.win.runner.isRunning())
+        self.assertNotEqual(btn.text(), idle_text)                                # now says stop
+        self.assertTrue(btn.isEnabled())                                          # and can be pressed to stop
+        self.assertFalse(self.win.btn_step.isEnabled())
+        btn.click()
+        self.app.processEvents()
+        self.assertFalse(self.win.runner.isRunning())
+        self.assertEqual(btn.text(), idle_text)
+        self.assertTrue(self.win.btn_step.isEnabled())
+
+    def test_f6_freezes_and_unfreezes_and_the_menu_check_follows(self):
+        acts = {a.text(): a for a in self.win.findChildren(__import__("PyQt6.QtGui", fromlist=["QAction"]).QAction)}
+        fz = acts["凍結畫面"]
+        self.assertFalse(self.win.btn_freeze.isChecked())
+        fz.trigger()
+        self.assertTrue(self.win.btn_freeze.isChecked())
+        self.assertTrue(fz.isChecked())
+        self.assertTrue(self.win.graph.freeze_sources)
+        self.win.btn_freeze.click()                                               # the button undoes it and the check mark follows
+        self.assertFalse(fz.isChecked())
+        self.assertFalse(self.win.graph.freeze_sources)
 
     def test_name_mode_menu_switches_toolbox_canvas_and_persists(self):
         self.win.set_name_mode("en")
@@ -350,23 +461,61 @@ class PanelLayoutTest(UiBase):
         self.assertEqual(len(asked), 1)
 
     def test_every_area_is_a_dock_that_can_float_and_the_layout_survives_a_restart(self):
+        from PyQt6.QtCore import QRect, Qt
         from seelab.ui.main_window import MainWindow
         self.assertEqual(set(self.win.docks), {"toolbox", "preview", "canvas", "params", "trend"})
         g = self.win.graph
-        self.win.docks["canvas"].setFloating(True)
-        self.win.docks["trend"].close()
-        self.win.close()                                                    # saves the arrangement
-        self.win = MainWindow(g)
-        self.win.ask_to_save = False
-        self.win.show()
-        self.assertFalse(self.win.docks["canvas"].isFloating())            # floating panels come back docked (Qt restores them with a broken size)
-        self.win.reset_layout()
-        self.assertFalse(any(d.isFloating() for d in self.win.docks.values()))
-        self.assertTrue(all(d.isVisible() for d in self.win.docks.values()))
-        appdata.set("dock_layout", "")                                       # do not leak a floating layout into the other tests
+        os.environ.pop("SEELAB_NO_LAYOUT_MEMORY")                              # this test is about the memory
+        try:
+            self.win.resize(1260, 700)
+            self.app.processEvents()
+            size = (self.win.width(), self.win.height())                         # the window may refuse a size (minimum, screen): compare with what it really has
+            d = self.win.docks["canvas"]
+            d.setFloating(True)
+            self.app.processEvents()
+            self.app.processEvents()
+            d.setGeometry(QRect(60, 70, 420, 310))
+            self.win.docks["trend"].close()
+            self.win.close()                                                    # saves the window size and the arrangement
+            self.win = MainWindow(g)
+            self.win.ask_to_save = False
+            self.win.show()
+            self.app.processEvents()
+            from PyQt6.QtGui import QGuiApplication
+            avail = QGuiApplication.primaryScreen().availableGeometry()
+            if size[0] <= avail.width() and size[1] <= avail.height():           # a window bigger than the (offscreen) screen is clamped by Qt, nothing to compare then
+                self.assertLessEqual(abs(self.win.width() - size[0]) + abs(self.win.height() - size[1]), 20)
+            c = self.win.docks["canvas"]
+            self.assertTrue(c.isFloating() and c.isVisible())                  # a panel that was pulled out comes back out, at the same place and size
+            self.assertEqual(c.geometry().getRect(), (60, 70, 420, 310))
+            self.assertEqual(c.windowFlags() & Qt.WindowType.WindowType_Mask, Qt.WindowType.Window)     # and with a maximize button
+            self.assertTrue(self.win.docks["trend"].isHidden())
+            self.win.reset_layout()
+            self.assertFalse(any(x.isFloating() for x in self.win.docks.values()))
+            self.assertTrue(all(x.isVisible() for x in self.win.docks.values()))
+        finally:
+            os.environ["SEELAB_NO_LAYOUT_MEMORY"] = "1"
 
+    def test_a_saved_layout_without_a_saved_window_size_is_ignored(self):
+        """The panel sizes belong to the window they were saved in; in a window of another size they came out squashed flat."""
+        from seelab.core import appdata
+        from seelab.ui.main_window import MainWindow
+        os.environ.pop("SEELAB_NO_LAYOUT_MEMORY")
+        try:
+            appdata.set("dock_layout", bytes(self.win.editor.saveState().toBase64()).decode("ascii"))
+            appdata.set("window_geometry", "")
+            self.assertIsNone(self.win._saved_snapshot())
+        finally:
+            os.environ["SEELAB_NO_LAYOUT_MEMORY"] = "1"
+            appdata.set("dock_layout", "")
 
-class MissingPackCoverTest(UiBase):
+    def test_panel_on_a_missing_monitor_is_brought_back_on_screen(self):
+        from PyQt6.QtCore import QRect
+        r = self.win._on_screen(QRect(-30000, -30000, 500, 400))
+        self.assertTrue(any(sc.availableGeometry().intersects(r) for sc in __import__("PyQt6.QtGui", fromlist=["QGuiApplication"]).QGuiApplication.screens()))
+        ok = QRect(20, 20, 300, 200)
+        self.assertEqual(self.win._on_screen(ok), ok)                            # a place that is fine stays as it is
+
     def test_node_without_its_pack_is_greyed_out_and_says_why(self):
         from PyQt6.QtCore import Qt
         g = self.win.graph
@@ -403,8 +552,9 @@ class PanelWindowTest(UiBase):
         self.app.processEvents()
         self.assertFalse(d.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose))
         self.assertTrue(all(not x.testAttribute(Qt.WidgetAttribute.WA_QuitOnClose) for x in self.win.docks.values()))
-        self.assertIsNone(self.win._dock_state() if self.win._group_windows() else None)       # no group window here: the state is saved normally
-        self.assertTrue(self.win._dock_state())
+        snap = self.win._snapshot()                                                       # a panel floating alone is remembered with its place
+        self.assertIn("canvas", snap["floats"])
+        self.assertEqual(snap["groups"], [])
 
     def test_floating_panel_is_a_normal_window_that_windows_can_maximize(self):
         from PyQt6.QtCore import Qt
@@ -418,6 +568,136 @@ class PanelWindowTest(UiBase):
         self.assertTrue(d.isFloating() and d.isVisible())
         d.setFloating(False)                                                # docking it again still works
         self.assertFalse(d.isFloating())
+
+
+class NodeIconTest(UiBase):
+    def test_every_registered_node_has_a_drawing(self):
+        """Adding a node without an icon drawing fails here, so the library never shows a blank spot."""
+        from seelab.ui import node_icons
+        built_in = {t for t, c in NODE_TYPES.items() if c.CATEGORY != node_icons.CUSTOM_CATEGORY}
+        self.assertEqual(sorted(built_in - set(node_icons.NODE_GLYPH)), [])
+        self.assertEqual(sorted(g for g, _b in node_icons.NODE_GLYPH.values() if g not in node_icons.GLYPHS), [])
+        for t in node_icons.NODE_GLYPH:
+            if t in NODE_TYPES:
+                pm = node_icons.pixmap_for(t, 20)
+                self.assertFalse(pm.isNull(), t)
+
+    def test_icons_show_in_library_quick_add_and_canvas_nodes(self):
+        from PyQt6.QtWidgets import QGraphicsPixmapItem
+        from seelab.ui.quickadd import QuickAddPopup
+        tb = self.win.toolbox
+        top = tb.tree.topLevelItem(0)
+        self.assertFalse(top.child(0).icon(0).isNull())
+        p = QuickAddPopup(self.win)
+        self.assertFalse(p.list.item(0).icon().isNull())
+        item = self.cv._items["b"]
+        self.assertTrue(any(isinstance(c, QGraphicsPixmapItem) for c in item.childItems()))
+        p.close()
+
+    def test_pixel_icon_store_limits_and_roundtrip(self):
+        from seelab.plugins import icons
+        rows = icons.blank()
+        rows[0] = "0" * icons.SIZE
+        rows[5] = rows[5][:3] + "f" + rows[5][4:]
+        icons.save("fragment:t.seelabfrag.json", rows)
+        self.assertEqual(icons.load("fragment:t.seelabfrag.json"), rows)
+        with self.assertRaises(ValueError):
+            icons.save("x", ["."] * 31)                                  # wrong size
+        with self.assertRaises(ValueError):
+            icons.save("x", ["z" * icons.SIZE] * icons.SIZE)             # a color that is not in the palette
+        icons.save("fragment:t.seelabfrag.json", icons.blank())          # an empty icon is no icon
+        self.assertIsNone(icons.load("fragment:t.seelabfrag.json"))
+
+    def test_icon_follows_a_saved_custom_module_and_is_deleted_with_it(self):
+        from seelab.plugins import icons, modules
+        from seelab.ui import node_icons
+        rows = icons.blank()
+        rows[10] = "4" * icons.SIZE
+        self.win._ask_module_name = lambda: "有圖示的模組"
+        self.win._pending_icon = rows
+        self.pick_nodes = None
+        self.cv._scene.clearSelection()
+        for i in ("b", "c"):
+            self.cv._items[i].setSelected(True)
+        fname = self.win.save_selection_as_module()
+        self.assertEqual(icons.load("fragment:" + fname), rows)
+        self.assertFalse(node_icons.pixmap_for("fragment:" + fname, 20).isNull())
+        modules.delete_fragment(fname)
+        self.assertIsNone(icons.load("fragment:" + fname))
+
+    def test_editor_drawing_helpers(self):
+        from PyQt6.QtGui import QColor, QImage
+        from seelab.ui import icon_editor as ed
+        self.assertEqual(ed.line_points(0, 0, 3, 0), [(0, 0), (1, 0), (2, 0), (3, 0)])
+        self.assertEqual(len(ed.line_points(0, 0, 5, 5)), 6)                                # a diagonal has one cell per step
+        self.assertEqual(len(ed.rect_points(1, 1, 4, 3, True)), 12)
+        self.assertEqual(len(ed.rect_points(1, 1, 4, 3, False)), 10)                         # 12 cells minus the 2 inside
+        e = set(ed.ellipse_points(0, 0, 8, 8, False))
+        self.assertIn((4, 0), e)
+        self.assertNotIn((4, 4), e)                                                         # an outline is hollow
+        cells = [list("." * 32) for _ in range(32)]
+        for x in range(10):
+            cells[5][x] = "0"
+        self.assertEqual(len(ed.flood_points(cells, 20, 20)), 32 * 32 - 10)                  # the rest is one connected area
+        img = QImage(8, 8, QImage.Format.Format_ARGB32)
+        img.fill(QColor("#ffffff"))
+        rows = ed.quantize(img)
+        self.assertEqual(len(rows), 32)
+        self.assertEqual(rows[16][16], "3")                                                 # white is the palette's white
+
+    def test_editor_paints_with_the_mouse_and_ctrl_z_stays_inside_the_editor(self):
+        from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt
+        from PyQt6.QtGui import QKeyEvent, QMouseEvent
+        from seelab.ui.icon_editor import IconEditor
+        dlg = IconEditor(self.win)
+        c = dlg.canvas
+        pt = QPoint(5 * c.cell + 3, 7 * c.cell + 3)
+
+        def mouse(kind, buttons):
+            return QMouseEvent(kind, QPointF(pt), QPointF(pt), Qt.MouseButton.LeftButton, buttons, Qt.KeyboardModifier.NoModifier)
+        self.app.sendEvent(c, mouse(QEvent.Type.MouseButtonPress, Qt.MouseButton.LeftButton))
+        self.app.sendEvent(c, mouse(QEvent.Type.MouseButtonRelease, Qt.MouseButton.NoButton))
+        self.assertEqual(c.rows()[7][5], "0")                                               # the first palette color
+        n = len(self.win.graph.nodes)
+        ev = QKeyEvent(QEvent.Type.ShortcutOverride, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        ev.ignore()
+        c.event(ev)
+        self.assertTrue(ev.isAccepted())                                                    # the canvas claims the key, so the flow's undo does not run
+        c.undo()
+        self.assertEqual(c.rows()[7][5], ".")
+        c.redo()
+        self.assertEqual(c.rows()[7][5], "0")
+        self.assertEqual(len(self.win.graph.nodes), n)
+        dlg.close()
+
+
+class UndoKeyTest(UiBase):
+    """Ctrl+Z must undo the flow even when the focus sits in an input box that has nothing of its own to undo."""
+
+    def _undo_with_focus(self, target, prepare=None):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+        self.win.canvas.add_node_at("invert", __import__("PyQt6.QtCore", fromlist=["QPointF"]).QPointF(1700.0, 300.0))
+        self.app.processEvents()
+        n = len(self.win.graph.nodes)
+        target.setFocus()
+        self.app.processEvents()
+        if prepare:
+            prepare(target)
+        QTest.keyClick(target, Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+        self.app.processEvents()
+        return n, len(self.win.graph.nodes)
+
+    def test_ctrl_z_undoes_the_flow_from_an_empty_search_box_and_a_spin_box(self):
+        for target in (self.win.toolbox.search_box, self.win.spin_fps):
+            n, after = self._undo_with_focus(target)
+            self.assertEqual(after, n - 1, type(target).__name__)
+
+    def test_ctrl_z_keeps_the_text_undo_while_there_is_typing_to_undo(self):
+        from PyQt6.QtTest import QTest
+        n, after = self._undo_with_focus(self.win.toolbox.search_box, lambda t: QTest.keyClicks(t, "edge"))
+        self.assertEqual(after, n)                                                    # the key went to the box: it took back its own typing
+        self.assertNotEqual(self.win.toolbox.search_box.text(), "edge")
 
 
 class QuickActionTest(UiBase):
@@ -447,9 +727,9 @@ class QuickActionTest(UiBase):
         from seelab.core.i18n import T
         enabled = {b.kind: b.isEnabled() for b, _n in bar.buttons}
         self.assertTrue(enabled["delete"])
-        self.assertFalse(enabled["dist_h"])                          # needs three nodes
-        tips = {b.kind: b.toolTip() for b, _n in bar.buttons}
-        self.assertIn(T("刪除"), tips["delete"])                      # the name, key and explanation live in the tooltip, the button shows only the icon
+        self.assertTrue(enabled["dist_h"])                           # two nodes are enough: equal gap between the two
+        tips = {b.kind: b.help_text for b, _n in bar.buttons}
+        self.assertIn(T("刪除"), tips["delete"])                      # the name, key and explanation live in the hover help, the button shows only the icon
         self.assertIn("Del", tips["delete"])
 
     def test_every_bar_button_has_an_icon_and_a_tooltip(self):
@@ -460,8 +740,27 @@ class QuickActionTest(UiBase):
         self.assertEqual(len(kinds), len(set(kinds)))                # one icon per action
         for b, _n in bar.buttons:
             self.assertIn(b.kind, ICONS)
-            self.assertTrue(b.toolTip())
+            self.assertTrue(b.help_text)
             self.assertEqual(b.text(), "")                           # icon only, so nothing can be clipped
+
+    def test_hover_help_appears_at_once_beside_the_bar_and_goes_away(self):
+        """The help is the bar's own label, shown on hover without Qt's tooltip delay and in any window state."""
+        from PyQt6.QtCore import QEvent
+        bar = self.win.selection_bar
+        self.pick("x", "y")
+        b = next(b for b, _n in bar.buttons if b.kind == "star")
+        self.assertFalse(bar.help.isVisible())
+        self.app.sendEvent(b, QEvent(QEvent.Type.Enter))
+        self.assertTrue(bar.help.isVisible())
+        self.assertIn("Shift+C", bar.help.text())
+        self.assertTrue(self.cv.rect().contains(bar.help.geometry()))                # inside the canvas
+        self.assertFalse(bar.help.geometry().intersects(bar.geometry()))             # not on top of the buttons
+        self.app.sendEvent(b, QEvent(QEvent.Type.Leave))
+        self.assertFalse(bar.help.isVisible())
+        self.app.sendEvent(bar.grip, QEvent(QEvent.Type.Enter))                      # the grip explains how to move the bar
+        self.assertTrue(bar.help.isVisible())
+        bar.hide()
+        self.assertFalse(bar.help.isVisible())
 
     def test_bar_snaps_to_the_edge_nearest_the_cursor_and_remembers_it(self):
         from PyQt6.QtCore import QPoint
@@ -496,19 +795,62 @@ class QuickActionTest(UiBase):
         self.assertNotIn(("x", "y"), self.edges())
         self.assertIn(("y", "z"), self.edges())                   # z was not selected
 
-    def test_align_and_distribute(self):
+    def _covering(self):
+        """Pairs of nodes that cover each other at the current node size."""
+        from seelab.core import layout
         g = self.win.graph
+        boxes = {i: (n.pos[0], n.pos[1], n.pos[0] + layout.NODE_W, n.pos[1] + layout.node_height(n)) for i, n in g.nodes.items()}
+        ids = list(boxes)
+        return [(a, b) for i, a in enumerate(ids) for b in ids[i + 1:] if layout._hit(boxes[a], boxes[b])]
+
+    def test_align_never_leaves_nodes_on_top_of_each_other(self):
+        g = self.win.graph
+        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos, g.nodes["w"].pos = (0, 3000), (100, 3400), (150, 3800), (2000, 3900)
+        self.cv.rebuild()
         self.pick("x", "y", "z")
         self.cv.align_selected("top")
-        self.assertEqual({g.nodes[i].pos[1] for i in "xyz"}, {300})
+        self.assertEqual({g.nodes[i].pos[1] for i in "xyz"}, {3000})                        # really on one line
+        self.assertEqual(self._covering(), [])
+        xs = [g.nodes[i].pos[0] for i in "xyz"]
+        self.assertEqual(xs, sorted(xs))                                                  # the left-to-right order is kept
+        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos = (0, 3000), (50, 3300), (80, 3700)
+        self.cv.rebuild()
         self.pick("x", "y", "z")
         self.cv.align_selected("left")
         self.assertEqual({g.nodes[i].pos[0] for i in "xyz"}, {0})
-        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos = (0, 0), (100, 0), (1000, 0)
+        self.assertEqual(self._covering(), [])
+
+    def test_align_slides_clear_of_a_node_that_is_not_selected(self):
+        from seelab.core import layout
+        g = self.win.graph
+        g.nodes["x"].pos, g.nodes["y"].pos = (0, 3000), (400, 3600)
+        g.nodes["z"].pos = (400, 3000)                                                       # sits exactly where y would land
+        self.cv.rebuild()
+        self.pick("x", "y")
+        before = tuple(g.nodes["z"].pos)
+        self.cv.align_selected("top")
+        self.assertEqual(tuple(g.nodes["z"].pos), before)                                 # the node that was not selected never moves
+        self.assertEqual(self._covering(), [])
+
+    def test_distribute_gives_equal_gaps_between_edges_and_stays_apart(self):
+        from seelab.core import layout
+        g = self.win.graph
+        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos = (0, 3000), (100, 3000), (1500, 3000)
         self.cv.rebuild()
         self.pick("x", "y", "z")
         self.cv.distribute_selected("h")
-        self.assertEqual([g.nodes[i].pos[0] for i in "xyz"], [0, 500, 1000])
+        xs = [g.nodes[i].pos[0] for i in "xyz"]
+        gaps = [xs[1] - xs[0] - layout.NODE_W, xs[2] - xs[1] - layout.NODE_W]
+        self.assertAlmostEqual(gaps[0], gaps[1], places=3)
+        self.assertGreater(gaps[0], 0)
+        self.assertEqual(self._covering(), [])
+        g.nodes["x"].pos, g.nodes["y"].pos, g.nodes["z"].pos = (0, 4000), (0, 4010), (0, 4020)     # a pile: vertical distribute must open it up
+        self.cv.rebuild()
+        self.pick("x", "y", "z")
+        self.cv.distribute_selected("v")
+        ys = sorted(g.nodes[i].pos[1] for i in "xyz")
+        self.assertEqual(self._covering(), [])
+        self.assertAlmostEqual(ys[1] - ys[0] - layout.node_height(g.nodes["x"]), ys[2] - ys[1] - layout.node_height(g.nodes["x"]), places=3)
 
     def test_arrange_selected_versus_all(self):
         g = self.win.graph

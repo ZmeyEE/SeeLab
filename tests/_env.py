@@ -27,6 +27,7 @@ def isolate_home(home: str) -> None:
     """Use `home` as the app data folder from now on; keep models in the real model folder."""
     real = real_model_dir()
     os.environ["SEELAB_HOME"] = home
+    os.environ["SEELAB_NO_LAYOUT_MEMORY"] = "1"       # windows the tests close must not leave their size and panels to the next test; memory tests turn it on themselves
     os.environ["SEELAB_MODEL_DIR"] = real
     from seelab.core import appdata
     appdata.reload()                                    # drop the settings cached from the real data folder

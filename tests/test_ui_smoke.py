@@ -308,7 +308,7 @@ class UiSmokeTest(unittest.TestCase):
     def test_undo_redo_walks_back_through_structure_and_params(self):
         w = self.win
         n0 = len(w.graph.nodes)
-        w.toolbox.add_requested.emit("equalize")
+        w.canvas.add_node_at("equalize", __import__("PyQt6.QtCore", fromlist=["QPointF"]).QPointF(1700.0, 300.0))             # a spot that is surely free: the toolbox places it in the visible corner, which in a small window can overlap a node, and then undo re-arranges the flow
         w.graph.nodes["hsv"].set_param("s", [10, 20])
         w._commit()
         w.undo()                                                     # First go back to "before the parameter change"
